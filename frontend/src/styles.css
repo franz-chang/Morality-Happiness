@@ -127,10 +127,19 @@ h2 {
 .icon-button.language-button,
 .icon-button.reset-button,
 .icon-button.stop-button,
+.icon-button.resume-button,
 .icon-button.text-button {
   width: auto;
   padding: 0 11px;
 }
+
+.resume-button {
+  min-width: 110px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.resume-button svg { flex-shrink: 0; }
 
 .language-button {
   min-width: 62px;
@@ -652,7 +661,7 @@ h2 {
 
 .run-progress-card {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 0.62fr);
+  grid-template-columns: minmax(100px, 1fr) minmax(170px, 0.9fr) minmax(250px, 1.3fr);
   align-items: center;
   gap: 28px;
   margin-bottom: 12px;
@@ -700,6 +709,46 @@ h2 {
 
 .run-progress-detail small {
   margin-top: 7px;
+}
+
+.hunting-animation {
+  width: 100%;
+  max-width: 440px;
+  justify-self: center;
+  overflow: hidden;
+}
+.hunting-animation svg { display: block; width: 100%; height: auto; max-height: 138px; }
+.hunt-person { animation: hunt-stride .72s ease-in-out infinite; }
+.hunt-person-secondary { animation-delay: -.25s; }
+.hunt-leg-front, .hunt-leg-back, .hunt-spear-arm {
+  transform-box: fill-box;
+  transform-origin: 15% 0%;
+  animation: hunt-limb .72s ease-in-out infinite;
+}
+.hunt-leg-back { animation-delay: -.36s; }
+.hunt-spear-arm { animation-name: hunt-arm; }
+.hunt-deer { animation: hunt-bound .72s ease-in-out infinite; animation-delay: -.1s; }
+.hunt-deer-frontlegs, .hunt-deer-backlegs {
+  transform-box: fill-box;
+  transform-origin: center top;
+  animation: hunt-gallop .72s ease-in-out infinite;
+}
+.hunt-deer-backlegs { animation-delay: -.36s; }
+.hunt-terrain { animation: hunt-ground 1.8s linear infinite; }
+.hunt-dust { animation: hunt-dust .72s ease-out infinite; }
+.hunt-clouds { animation: hunt-drift 12s ease-in-out infinite alternate; }
+.hunting-animation :is(.hunt-person, .hunt-leg-front, .hunt-leg-back, .hunt-spear-arm, .hunt-deer, .hunt-deer-frontlegs, .hunt-deer-backlegs, .hunt-terrain, .hunt-dust, .hunt-clouds) { animation-play-state: paused; }
+.hunting-animation.is-running :is(.hunt-person, .hunt-leg-front, .hunt-leg-back, .hunt-spear-arm, .hunt-deer, .hunt-deer-frontlegs, .hunt-deer-backlegs, .hunt-terrain, .hunt-dust, .hunt-clouds) { animation-play-state: running; }
+@keyframes hunt-stride { 0%, 100% { transform: translateY(0); } 25%, 75% { transform: translateY(-2.5px); } 50% { transform: translateY(.5px); } }
+@keyframes hunt-limb { 0%, 100% { transform: rotate(-12deg); } 50% { transform: rotate(17deg); } }
+@keyframes hunt-arm { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(5deg); } }
+@keyframes hunt-bound { 0%, 100% { transform: translateY(0); } 45% { transform: translateY(-5px); } }
+@keyframes hunt-gallop { 0%, 100% { transform: rotate(-12deg) scaleY(.93); } 50% { transform: rotate(16deg) scaleY(1.02); } }
+@keyframes hunt-ground { from { transform: translateX(0); } to { transform: translateX(-60px); } }
+@keyframes hunt-dust { from { opacity: .55; transform: translate(0, 0); } to { opacity: 0; transform: translate(-10px, -2px); } }
+@keyframes hunt-drift { from { transform: translateX(-3px); } to { transform: translateX(5px); } }
+@media (prefers-reduced-motion: reduce) {
+  .hunting-animation.is-running * { animation: none !important; }
 }
 
 @media (max-width: 760px) {
@@ -901,6 +950,24 @@ h2 {
   margin: 0 0 14px;
   color: #62736d;
   font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.analysis-warning, .warmup-warning {
+  padding: 12px 16px;
+  border: 1px solid #e5cc91;
+  border-radius: 9px;
+  color: #77551c;
+  background: #fff8e8;
+  line-height: 1.5;
+}
+
+.analysis-warning { margin-bottom: 14px; }
+.warmup-warning { grid-column: 1 / -1; font-size: 0.9rem; margin: 6px 0; }
+.analysis-empty {
+  padding: 24px 16px;
+  color: #687971;
+  text-align: center;
   line-height: 1.5;
 }
 

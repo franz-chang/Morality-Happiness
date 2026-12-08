@@ -14,6 +14,7 @@ import {
   TerminalSquare,
 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { HuntingAnimation } from "./HuntingAnimation";
 
 type Parameters = Record<string, number | string | boolean>;
 
@@ -518,6 +519,7 @@ function App() {
   const [scenarios, setScenarios] = useState<Scenario[]>(fallbackScenarios);
   const [selectedScenarioIds, setSelectedScenarioIds] = useState<string[]>(fallbackScenarios.map((s) => s.id));
   const [activeScenarioId, setActiveScenarioId] = useState("S1");
+  const [groupScenarioId, setGroupScenarioId] = useState("");
   const [result, setResult] = useState<BatchResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [runProgress, setRunProgress] = useState({ completed: 0, total: 0, scenario: "", tick: 0, replication: 1 });
@@ -572,9 +574,15 @@ function App() {
   const activeResult = useMemo(() => {
     return result?.results.find((item) => item.scenario.id === activeScenarioId) ?? result?.results[0] ?? null;
   }, [activeScenarioId, result]);
+  const groupResult = useMemo(() => {
+    const rows = result?.results ?? [];
+    return rows.find((item) => item.scenario.id === groupScenarioId)
+      ?? rows.find((item) => item.scenario.mode === "group")
+      ?? rows[0] ?? null;
+  }, [groupScenarioId, result]);
 
   const kpis = useMemo(() => {
-    if (!result?.comparison?.length) return [];
+    if (!result?.comparison?.length || !hasAnalysisWindow(result.parameters)) return [];
     const bestWellbeing = [...result.comparison].sort((a, b) => numberValue(b.avg_wellbeing) - numberValue(a.avg_wellbeing))[0];
     const bestFood = [...result.comparison].sort((a, b) => numberValue(b.avg_food_allocated) - numberValue(a.avg_food_allocated))[0];
     const fairest = [...result.comparison].sort((a, b) => numberValue(a.social_gini_index) - numberValue(b.social_gini_index))[0];
@@ -902,6 +910,9 @@ function App() {
         </header>
 
         <section className="analysis-page" ref={analysisRef}>
+          {!hasAnalysisWindow(result.parameters) && <div className="analysis-warning" role="status">
+            {language === "zh" ? `无有效分析数据：实验共 ${result.parameters.ticks} 轮，热身期 ${result.parameters.burn_in_ticks} 轮。请在参数中将热身期设得小于总轮数后重新运行。逐轮趋势与分组记录仍可查看。` : `No analysis data: ${result.parameters.ticks} ticks and ${result.parameters.burn_in_ticks} warm-up ticks. Set a shorter warm-up and rerun. Per-tick trends and group records remain available.`}
+          </div>}
           <div className="chart-grid analysis-grid">
             <section className="surface large">
               <div className="section-heading">
@@ -927,14 +938,14 @@ function App() {
               <div className="section-heading">
                 <h2>{t.economyComparison}</h2>
               </div>
-              <EconomyComparison result={result} activeResult={activeResult} language={language} />
+              {hasAnalysisWindow(result.parameters) ? <EconomyComparison result={result} activeResult={activeResult} language={language} /> : <NoAnalysisData language={language} />}
             </section>
 
             <section className="surface">
               <div className="section-heading">
                 <h2>{t.roleComparison}</h2>
               </div>
-              <RoleComparison result={activeResult} language={language} />
+              {hasAnalysisWindow(result.parameters) ? <RoleComparison result={activeResult} language={language} /> : <NoAnalysisData language={language} />}
             </section>
 
             <section className="surface">
@@ -948,14 +959,14 @@ function App() {
               <div className="section-heading">
                 <h2>{t.moralFood}</h2>
               </div>
-              <MoralBars result={result} metric="avg_food_allocated" />
+              <MoralBars result={result} metric="avg_food_allocated" language={language} />
             </section>
 
             <section className="surface">
               <div className="section-heading">
                 <h2>{t.moralWellbeing}</h2>
               </div>
-              <MoralBars result={result} metric="avg_wellbeing" />
+              <MoralBars result={result} metric="avg_wellbeing" language={language} />
             </section>
 
             <section className="surface wide">
@@ -984,11 +995,11 @@ function App() {
             </section>
 
             <section className="surface network-surface">
-              <div className="section-heading">
-                <Network size={18} />
-                <h2>{t.groupNetwork}</h2>
+              <div className="section-heading with-tabs">
+                <div className="heading-left"><Network size={18} /><h2>{t.groupNetwork}</h2></div>
+                <div className="tabs">{result.results.map((item) => <button key={item.scenario.id} className={groupResult?.scenario.id === item.scenario.id ? "tab active" : "tab"} onClick={() => setGroupScenarioId(item.scenario.id)}>{item.scenario.id}</button>)}</div>
               </div>
-              <GroupNetwork result={activeResult} />
+              <GroupNetwork result={groupResult} language={language} />
             </section>
           </div>
         </section>
@@ -1017,7 +1028,7 @@ function App() {
             <Languages size={18} />
             <span>{language === "zh" ? "EN" : "中"}</span>
           </button>
-          {checkpoint && <button className="icon-button ghost" onClick={() => void run(true)} disabled={loading}>
+          {checkpoint && <button className="icon-button ghost resume-button" onClick={() => void run(true)} disabled={loading}>
             <RefreshCw size={18} /><span>{language === "zh" ? "恢复实验" : "Resume"}</span>
           </button>}
           <button className="icon-button" onClick={() => void run()} disabled={loading} title={t.run}>
@@ -1091,7 +1102,9 @@ function App() {
             ))}
           </div>
           <ParamControl label={t.ticks} value={numberValue(params.ticks)} min={10} max={1120} step={28} onChange={(value) => updateParam("ticks", value)} />
+          <ParamControl label={language === "zh" ? "热身期（轮）" : "Warm-up ticks"} value={numberValue(params.burn_in_ticks)} min={0} max={Math.max(0, numberValue(params.ticks))} step={1} onChange={(value) => updateParam("burn_in_ticks", value)} />
           <ParamControl label={t.replications} value={numberValue(params.replications)} min={1} max={100} step={1} onChange={(value) => updateParam("replications", value)} />
+          {numberValue(params.burn_in_ticks) >= numberValue(params.ticks) && <div className="warmup-warning" role="status">{language === "zh" ? "热身期不小于总轮数：本次实验将没有热身期后的分析数据。请减少热身期或增加轮数。" : "Warm-up covers all ticks: no post-warm-up analysis data will be available. Reduce warm-up or increase ticks."}</div>}
           <ParamControl label={t.population} value={numberValue(params.population_size)} min={24} max={240} step={12} onChange={(value) => updateParam("population_size", value)} />
           <ParamControl label={t.foodScale} value={numberValue(params.food_scale)} min={0.8} max={3.2} step={0.05} onChange={(value) => updateParam("food_scale", value)} />
           <ParamControl label={t.scarcityMultiplier} value={numberValue(params.scarcity_resource_multiplier)} min={0} max={5} step={0.05} onChange={(value) => updateParam("scarcity_resource_multiplier", value)} />
@@ -1133,7 +1146,8 @@ function App() {
 
         <section className="dashboard">
           <div className="run-progress-card">
-            <div className="run-progress-status"><span>{t.state}</span><strong>{loading ? statusLabel : kpis.length ? statusLabel : t.waiting}</strong></div>
+            <div className="run-progress-status"><span>{t.state}</span><strong>{loading || result?.comparison?.length ? statusLabel : t.waiting}</strong></div>
+            <HuntingAnimation running={loading} />
             <div className="run-progress-detail" role="progressbar" aria-label={language === "zh" ? "实验进度" : "Experiment progress"} aria-valuemin={0} aria-valuemax={100} aria-valuenow={runProgress.total ? Math.round(runProgress.completed / runProgress.total * 100) : 0}>
               <div className="run-progress-heading"><span>{language === "zh" ? "实验进度" : "Experiment progress"}</span><strong>{runProgress.total ? Math.round(runProgress.completed / runProgress.total * 100) : 0}%</strong></div>
               <div className="run-progress-track"><div className="run-progress-fill" style={{ width: `${runProgress.total ? runProgress.completed / runProgress.total * 100 : 0}%` }} /></div>
@@ -1653,10 +1667,20 @@ function PromotionEvents({ result, language }: { result: ScenarioResult | null; 
   );
 }
 
+function hasAnalysisWindow(parameters: Parameters | undefined): boolean {
+  if (!parameters || parameters.ticks === undefined || parameters.burn_in_ticks === undefined) return true;
+  return Number(parameters.ticks) > Number(parameters.burn_in_ticks);
+}
+
+function NoAnalysisData({ language }: { language: Language }) {
+  return <div className="analysis-empty" role="status">{language === "zh" ? "热身期后没有可分析的轮次。请减少热身期或增加实验轮数后重新运行。" : "No ticks remain after warm-up. Reduce warm-up or increase ticks and rerun."}</div>;
+}
+
 function WellbeingAnalysis({ result, activeResult, language }: { result: BatchResult | null; activeResult: ScenarioResult | null; language: Language }) {
   const rows = result?.results ?? [];
   if (!rows.length) return <EmptyChart />;
   const zh = language === "zh";
+  const valid = hasAnalysisWindow(result?.parameters);
   const format = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value.toFixed(1) : "—";
   const points = activeResult?.time_series ?? [];
   const series = [
@@ -1664,9 +1688,9 @@ function WellbeingAnalysis({ result, activeResult, language }: { result: BatchRe
     { key: "avg_objective_wellbeing" as const, label: zh ? "自身幸福度" : "Living-condition wellbeing", color: "#cc8b2e" },
     { key: "avg_peer_perceived_wellbeing" as const, label: zh ? "他人评价幸福度" : "Peer-perceived wellbeing", color: "#7955a4" },
   ];
-  const objective = activeResult?.society_metrics?.avg_objective_wellbeing;
-  const peer = activeResult?.society_metrics?.avg_peer_perceived_wellbeing;
-  const original = activeResult?.society_metrics?.avg_wellbeing;
+  const objective = valid ? activeResult?.society_metrics?.avg_objective_wellbeing : null;
+  const peer = valid ? activeResult?.society_metrics?.avg_peer_perceived_wellbeing : null;
+  const original = valid ? activeResult?.society_metrics?.avg_wellbeing : null;
   const scoreCards = [
     { label: zh ? "自身幸福度" : "Living-condition wellbeing", value: objective, color: "#cc8b2e", note: zh ? "食物、产出、身份与贝壳" : "Food, output, rank, and shells" },
     { label: zh ? "他人评价幸福度" : "Peer-perceived wellbeing", value: peer, color: "#7955a4", note: zh ? "基于可观察信息的同伴评价" : "Peer ratings from observable information" },
@@ -1684,7 +1708,8 @@ function WellbeingAnalysis({ result, activeResult, language }: { result: BatchRe
     }).join(" ");
   };
   return <div className="wellbeing-analysis">
-    <p className="wellbeing-analysis-note">{zh ? "各情境为热身期后的平均分；他人评价缺失时显示“—”。图中为所选情境的逐轮均值。" : "Scenario averages exclude the warm-up period. A dash means no peer ratings. The chart shows per-round averages for the selected scenario."}</p>
+    <p className="wellbeing-analysis-note">{zh ? "各情境为热身期后的平均分；数据缺失时显示“—”。图中为所选情境的逐轮均值，包含热身期。" : "Scenario averages exclude warm-up; missing values are shown as dashes. The per-round chart includes warm-up."}</p>
+    {!valid && <NoAnalysisData language={language} />}
     <div className="wellbeing-score-grid" aria-label={zh ? "所选情境幸福感评价" : "Selected scenario wellbeing evaluation"}>
       {scoreCards.map((card) => <div className="wellbeing-score-card" key={card.label} style={{ borderTopColor: card.color }}>
         <span>{card.label}</span>
@@ -1694,7 +1719,7 @@ function WellbeingAnalysis({ result, activeResult, language }: { result: BatchRe
     </div>
     <div className="analysis-table-wrap"><table className="analysis-table">
       <thead><tr><th>{zh ? "情境" : "Scenario"}</th>{series.map((item) => <th key={item.key}>{item.label}</th>)}</tr></thead>
-      <tbody>{rows.map((row) => <tr key={row.scenario.id}><th>{row.scenario.id}</th>{series.map((item) => <td key={item.key}>{format(row.society_metrics[item.key])}</td>)}</tr>)}</tbody>
+      <tbody>{rows.map((row) => <tr key={row.scenario.id}><th>{row.scenario.id}</th>{series.map((item) => <td key={item.key}>{valid ? format(row.society_metrics[item.key]) : "—"}</td>)}</tr>)}</tbody>
     </table></div>
     {points.length > 0 && <div className="wellbeing-trend">
       <div className="radar-legend">{series.map((item) => <span key={item.key}><i style={{ background: item.color }} />{item.label}</span>)}</div>
@@ -1710,6 +1735,7 @@ function WellbeingAnalysis({ result, activeResult, language }: { result: BatchRe
 function ComparisonBars({ result, language }: { result: BatchResult | null; language: Language }) {
   const rows = result?.comparison ?? [];
   if (!rows.length) return <EmptyChart />;
+  if (!hasAnalysisWindow(result?.parameters)) return <NoAnalysisData language={language} />;
   const t = copy[language];
   const width = 760;
   const height = 260;
@@ -1737,9 +1763,10 @@ function ComparisonBars({ result, language }: { result: BatchResult | null; lang
   );
 }
 
-function MoralBars({ result, metric }: { result: BatchResult | null; metric: string }) {
+function MoralBars({ result, metric, language }: { result: BatchResult | null; metric: string; language: Language }) {
   const rows = result?.results ?? [];
   if (!rows.length) return <EmptyChart />;
+  if (!hasAnalysisWindow(result?.parameters)) return <NoAnalysisData language={language} />;
   const width = 520;
   const height = 260;
   const values = rows.flatMap((scenario) => moralOrder.map((moral) => numberValue(scenario.moral_type_metrics[moral]?.[metric])));
@@ -1824,11 +1851,12 @@ function heatColor(value: number) {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
-function GroupNetwork({ result }: { result: ScenarioResult | null }) {
+function GroupNetwork({ result, language }: { result: ScenarioResult | null; language: Language }) {
   const records = result?.group_records ?? [];
   const width = 520;
   const height = 260;
-  if (!records.length) return <EmptyChart />;
+  if (!result) return <div className="analysis-empty">{language === "zh" ? "暂无场景数据。" : "No scenario data."}</div>;
+  if (!records.length) return <div className="analysis-empty" role="status">{result.scenario.mode === "group" ? (language === "zh" ? "当前抱团场景暂无分组记录。" : "No group records are available for this scenario.") : (language === "zh" ? `当前 ${result.scenario.id} 场景不包含抱团分组，请选择 S2 或 S5 查看。` : `${result.scenario.id} does not use hunting groups. Select S2 or S5 to view groups.`)}</div>;
   const lastTick = Math.max(...records.map((record) => numberValue(record.tick)));
   const last = records.filter((record) => numberValue(record.tick) === lastTick).slice(-24);
   const maxSize = Math.max(1, ...last.map((record) => numberValue(record.size)));
