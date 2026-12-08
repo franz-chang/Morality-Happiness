@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
+import logging
+from dataclasses import replace
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -513,11 +516,56 @@ class OllamaProvider:
         raise RuntimeError("Ollama API response did not include message.content.")
 
 
+class FailoverProvider:
+    """Try configured endpoints in order and remember the last working endpoint."""
+
+    def __init__(self, providers: list[tuple[str, LLMProvider]]) -> None:
+        self.providers = providers
+        self.preferred = 0
+
+    def complete(self, prompt: str) -> str:
+        order = [self.preferred] + [i for i in range(len(self.providers)) if i != self.preferred]
+        for index in order:
+            name, provider = self.providers[index]
+            try:
+                result = provider.complete(prompt)
+                if not str(result).strip():
+                    raise ValueError("empty response")
+                if index != self.preferred:
+                    logging.getLogger(__name__).warning("LLM API pool switched to %s", name)
+                self.preferred = index
+                return result
+            except Exception as exc:
+                logging.getLogger(__name__).warning("LLM API pool endpoint %s failed (%s)", name, type(exc).__name__)
+        raise RuntimeError("All configured LLM API pool endpoints failed")
+
+
 def build_llm_provider(config: LLMProviderConfig | None = None, *, allow_fallback: bool = True) -> LLMProvider:
     config = config or LLMProviderConfig()
     provider = config.provider.lower()
     if provider == "rule":
         return RuleProvider()
+    settings = llm_provider_settings(provider)
+    pool = settings.get("api_pool", [])
+    if isinstance(pool, list) and pool and provider in {"openai", "deepseek", "local-deepseek", "qwen-bailian"}:
+        endpoints: list[tuple[str, LLMProvider]] = [("primary", DirectJSONProvider(config))]
+        for index, item in enumerate(pool):
+            if not isinstance(item, dict) or item.get("enabled", True) is False:
+                continue
+            key = os.getenv(str(item.get("api_key_env", "")), "") if item.get("api_key_env") else str(item.get("api_key", ""))
+            if not key or key in {"这里是API", "replace-me"}:
+                continue
+            url = str(item.get("base_url", "")).strip()
+            if not url:
+                continue
+            endpoint_config = replace(config, api_key=key, base_url=url,
+                                      model=str(item.get("model") or config.model),
+                                      max_retries=max(0, int(item.get("max_retries", 0))),
+                                      timeout_seconds=max(1, int(item.get("timeout_seconds", 15))),
+                                      fallback_base_urls=[])
+            endpoints.append((f"backup-{index + 1}", DirectJSONProvider(endpoint_config)))
+        if len(endpoints) > 1:
+            return FailoverProvider(endpoints)
     if provider in {"deepseek", "local-deepseek"}:
         try:
             return DirectJSONProvider(config)

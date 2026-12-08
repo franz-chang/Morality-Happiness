@@ -22,10 +22,12 @@ from .llm import (
 )
 from .settings import server_defaults
 from .simulation import run_batch
+from . import checkpoint
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 STOP_EVENT = threading.Event()
+RUN_LOCK = threading.Lock()
 
 
 class APIHandler(SimpleHTTPRequestHandler):
@@ -40,6 +42,12 @@ class APIHandler(SimpleHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
+        if self.path == "/api/checkpoint":
+            try:
+                self._json({"available": True, **checkpoint.metadata(checkpoint.load())})
+            except (FileNotFoundError, ValueError):
+                self._json({"available": False})
+            return
         if self.path == "/api/scenarios":
             self._json({"scenarios": [scenario.to_dict() for scenario in SCENARIOS.values()]})
             return
@@ -72,7 +80,7 @@ class APIHandler(SimpleHTTPRequestHandler):
             except Exception as exc:
                 self._json({"ok": False, "error": str(exc)}, status=400)
             return
-        if self.path not in {"/api/run", "/api/run-stream"}:
+        if self.path not in {"/api/run", "/api/run-stream", "/api/resume-stream"}:
             self.send_error(404)
             return
         try:
@@ -80,17 +88,24 @@ class APIHandler(SimpleHTTPRequestHandler):
             scenario_ids = payload.get("scenario_ids") or list(SCENARIOS)
             scenario_ids = [str(item).upper() for item in scenario_ids]
             params = SimulationParameters.from_dict(payload.get("parameters", {}))
-            STOP_EVENT.clear()
-            if self.path == "/api/run-stream":
-                self._run_stream(scenario_ids, params)
+            if self.path in {"/api/run-stream", "/api/resume-stream"}:
+                if not RUN_LOCK.acquire(blocking=False):
+                    self._json({"error": "实验正在运行，请稍后再试"}, status=409)
+                    return
+                try:
+                    STOP_EVENT.clear()
+                    self._run_stream(scenario_ids, params, resume=self.path == "/api/resume-stream")
+                finally:
+                    RUN_LOCK.release()
                 return
+            STOP_EVENT.clear()
             result = run_batch(scenario_ids, params, stop_checker=STOP_EVENT.is_set)
         except Exception as exc:
             self._json({"error": str(exc)}, status=400)
             return
         self._json(result)
 
-    def _run_stream(self, scenario_ids: list[str], params: SimulationParameters) -> None:
+    def _run_stream(self, scenario_ids: list[str], params: SimulationParameters, resume: bool = False) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -115,9 +130,11 @@ class APIHandler(SimpleHTTPRequestHandler):
             self.wfile.flush()
 
         try:
-            run_batch(scenario_ids, params, event_callback=write_event, stop_checker=STOP_EVENT.is_set)
+            checkpoint.run(scenario_ids, params, emit=write_event, stop=STOP_EVENT.is_set, resume=resume)
         except Exception as exc:
             try:
+                write_event({"type": "paused", "error": str(exc), "checkpoint": checkpoint.metadata(checkpoint.load())})
+                return
                 error_text = str(exc)
                 write_event(
                     {

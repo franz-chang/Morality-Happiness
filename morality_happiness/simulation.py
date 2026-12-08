@@ -40,6 +40,10 @@ StreamCallback = Callable[[dict[str, Any]], None]
 StopChecker = Callable[[], bool]
 
 
+class ModelUnavailable(RuntimeError):
+    """Pause a checkpointed experiment when all model attempts fail."""
+
+
 class Simulation:
     def __init__(
         self,
@@ -1318,6 +1322,8 @@ class Simulation:
                     continue
                 break
 
+        if getattr(self, "pause_on_model_failure", False):
+            raise ModelUnavailable(f"模型接口不可用，第 {tick} 轮将从检查点重新运行") from last_error
         fallback = self._rule_decide(agent, pressure_index, moral_fit)
         fallback.decision_source = f"llm-fallback:{self.model_status.get('provider')}"
         fallback.decision_reason = f"LLM多次失败后安全兜底: {str(last_error)[:120]}"

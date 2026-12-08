@@ -3,20 +3,40 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from morality_happiness.llm.providers import (
-    DirectJSONProvider, LLMProviderConfig, build_llm_provider, provider_status,
+    DirectJSONProvider, FailoverProvider, LLMProviderConfig, build_llm_provider, provider_status,
 )
 
 
 class DirectProviderTest(unittest.TestCase):
+    def test_pool_fails_over_and_remembers_working_endpoint(self):
+        class Endpoint:
+            def __init__(self, fail):
+                self.fail = fail
+                self.calls = 0
+
+            def complete(self, prompt):
+                self.calls += 1
+                if self.fail:
+                    raise RuntimeError("unavailable")
+                return '{"ok":true}'
+
+        primary, backup = Endpoint(True), Endpoint(False)
+        pool = FailoverProvider([("primary", primary), ("backup-1", backup)])
+        self.assertEqual(pool.complete("test"), '{"ok":true}')
+        self.assertEqual(pool.complete("test"), '{"ok":true}')
+        self.assertEqual(primary.calls, 1)
+        self.assertEqual(backup.calls, 2)
+
     def config(self, provider="openai", **kwargs):
         return LLMProviderConfig(
             provider=provider, model="test-model", api_key="test-key",
             base_url="https://example.invalid/v1", **kwargs,
         )
 
+    @patch("morality_happiness.llm.providers.llm_provider_settings", return_value={})
     @patch("morality_happiness.llm.providers.append_llm_trace")
     @patch("openai.OpenAI")
-    def test_all_compatible_providers_are_stateless_and_reuse_client(self, factory, trace):
+    def test_all_compatible_providers_are_stateless_and_reuse_client(self, factory, trace, settings):
         factory.return_value.chat.completions.create.return_value = SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok":true}'))]
         )

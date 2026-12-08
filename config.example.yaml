@@ -50,7 +50,7 @@ simulation:
   initial_shells_max: 40.0
   burn_in_ticks: 28
   relief_source: "external"
-  public_food_reserve: 0.0
+  public_food_reserve: 30.0
   reference_meals_per_agent: 8.0
   shell_base_price: 1.0
   shell_min_price: 0.2
@@ -98,6 +98,23 @@ llm:
       model: "deepseek-v4.1-flash"
       api_key: "这里是API"
       base_url: "https://api.liangrekui.com/v1"
+      # Blank backup endpoints are skipped. Fill in config.yaml, which is gitignored.
+      api_pool:
+        - base_url: ""
+          model: "deepseek-v4.1-flash"
+          api_key: ""
+          timeout_seconds: 15
+          max_retries: 0
+        - base_url: ""
+          model: "deepseek-v4.1-flash"
+          api_key: ""
+          timeout_seconds: 15
+          max_retries: 0
+        - base_url: ""
+          model: "deepseek-v4.1-flash"
+          api_key: ""
+          timeout_seconds: 15
+          max_retries: 0
       description: "界面名称 DeepSeek-V4.1-Flash-1017；经 Liangrekui OpenAI-compatible 中转调用，API 调用 ID 为 deepseek-v4.1-flash。"
     local-deepseek:
       label: "本地DeepSeek"

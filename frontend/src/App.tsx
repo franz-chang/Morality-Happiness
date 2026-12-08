@@ -114,7 +114,7 @@ type LogEntry = {
 
 type Language = "zh" | "en";
 
-type StatusKey = "ready" | "apiOffline" | "running" | "complete" | "error" | "reset" | "stopped";
+type StatusKey = "ready" | "apiOffline" | "running" | "complete" | "error" | "reset" | "stopped" | "paused";
 type ModelTestStatus = "idle" | "testing" | "ok" | "fail";
 
 type ModelTestState = {
@@ -138,7 +138,10 @@ type StreamEvent = {
   result?: BatchResult | ScenarioResult;
   error?: string;
   logged?: boolean;
+  checkpoint?: Checkpoint;
 };
+
+type Checkpoint = { available?: boolean; status: string; ids: string[]; parameters: Parameters; replication: number; scenario_index: number; tick: number };
 
 const defaultParams: Parameters = {
   population_size: 24,
@@ -170,7 +173,7 @@ const defaultParams: Parameters = {
   initial_shells_max: 40,
   burn_in_ticks: 28,
   relief_source: "external",
-  public_food_reserve: 0,
+  public_food_reserve: 30,
   reference_meals_per_agent: 8,
   shell_base_price: 1,
   shell_min_price: 0.2,
@@ -519,6 +522,7 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [runProgress, setRunProgress] = useState({ completed: 0, total: 0, scenario: "", tick: 0, replication: 1 });
   const [statusKey, setStatusKey] = useState<StatusKey>("ready");
+  const [checkpoint, setCheckpoint] = useState<Checkpoint | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
   const [language, setLanguage] = useState<Language>(() => {
     if (typeof window === "undefined") return "zh";
@@ -528,8 +532,16 @@ function App() {
   const analysisRef = useRef<HTMLDivElement>(null);
   const runAbortRef = useRef<AbortController | null>(null);
   const abortReasonRef = useRef<"stop" | "reset" | null>(null);
+  const pausedRef = useRef(false);
+  const completedRef = useRef(false);
+  const runScopeRef = useRef({ ids: selectedScenarioIds, ticks: 10, replications: 1 });
   const [isControlPanelCollapsed, setIsControlPanelCollapsed] = useState(false);
   const t = copy[language];
+  useEffect(() => {
+    fetch(`${apiBase}/api/checkpoint`).then((response) => response.json()).then((data: Checkpoint) => {
+      if (data.available && data.status !== "complete") setCheckpoint(data);
+    }).catch(() => undefined);
+  }, []);
   const selectedProviderId = String(params.llm_provider ?? "rule");
   const [modelTest, setModelTest] = useState<ModelTestState>({
     provider: selectedProviderId,
@@ -626,7 +638,7 @@ function App() {
     }
   }
 
-  async function run() {
+  async function run(resume = false) {
     runAbortRef.current?.abort();
     const controller = new AbortController();
     runAbortRef.current = controller;
@@ -634,11 +646,19 @@ function App() {
     setLoading(true);
     setErrorMessage("");
     setStatusKey("running");
-    setRunProgress({ completed: 0, total: selectedScenarioIds.length * Math.max(1, Number(params.replications)) * Math.max(1, Number(params.ticks)), scenario: "", tick: 0, replication: 1 });
+    pausedRef.current = false;
+    completedRef.current = false;
+    const scopeIds = resume && checkpoint ? checkpoint.ids : selectedScenarioIds;
+    const scopeParams = resume && checkpoint ? checkpoint.parameters : params;
+    const ticks = Math.max(1, Number(scopeParams.ticks));
+    const replications = Math.max(1, Number(scopeParams.replications));
+    runScopeRef.current = { ids: scopeIds, ticks, replications };
+    const completed = resume && checkpoint ? ((checkpoint.replication * scopeIds.length + checkpoint.scenario_index) * ticks + checkpoint.tick) : 0;
+    setRunProgress({ completed, total: scopeIds.length * replications * ticks, scenario: resume && checkpoint ? scopeIds[checkpoint.scenario_index] ?? "" : "", tick: resume && checkpoint ? checkpoint.tick : 0, replication: resume && checkpoint ? checkpoint.replication + 1 : 1 });
     setView("home");
     setIsControlPanelCollapsed(true);
     try {
-      const response = await fetch(`${apiBase}/api/run-stream`, {
+      const response = await fetch(`${apiBase}/${resume ? "api/resume-stream" : "api/run-stream"}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
@@ -650,7 +670,8 @@ function App() {
       }
       if (!response.body) throw new Error("Streaming is not supported by this browser.");
       await readRunStream(response.body);
-      setStatusKey("complete");
+      if (!pausedRef.current && !completedRef.current) throw new Error(language === "zh" ? "连接已中断，可从检查点恢复" : "Connection interrupted; resume from checkpoint");
+      if (completedRef.current) setStatusKey("complete");
     } catch (error) {
       if (abortReasonRef.current || isAbortError(error)) {
         setErrorMessage("");
@@ -659,6 +680,7 @@ function App() {
         setErrorMessage(error instanceof Error ? error.message : "");
         setStatusKey("error");
       }
+      void fetch(`${apiBase}/api/checkpoint`).then((response) => response.json()).then((data: Checkpoint) => { if (data.available && data.status !== "complete") setCheckpoint(data); }).catch(() => undefined);
     } finally {
       if (runAbortRef.current === controller) {
         runAbortRef.current = null;
@@ -713,6 +735,13 @@ function App() {
   }
 
   function applyStreamEvent(event: StreamEvent) {
+    if (event.type === "paused") {
+      pausedRef.current = true;
+      setCheckpoint(event.checkpoint ?? null);
+      setStatusKey("paused");
+      setErrorMessage(event.error || "");
+      return;
+    }
     if (event.type === "batch_start") {
       setResult({
         parameters: event.parameters ?? params,
@@ -730,10 +759,10 @@ function App() {
       return;
     }
     if (event.type === "progress" && event.scenario_id && event.tick !== undefined) {
-      const scenarioIndex = selectedScenarioIds.indexOf(event.scenario_id);
+      const { ids, ticks } = runScopeRef.current;
+      const scenarioIndex = ids.indexOf(event.scenario_id);
       if (scenarioIndex >= 0) {
-        const ticks = Math.max(1, Number(params.ticks));
-        const completed = (((event.replication ?? 1) - 1) * selectedScenarioIds.length + scenarioIndex) * ticks + event.tick;
+        const completed = (((event.replication ?? 1) - 1) * ids.length + scenarioIndex) * ticks + event.tick;
         setRunProgress((current) => ({ ...current, completed: Math.min(current.total, completed), scenario: event.scenario_id!, tick: event.tick!, replication: event.replication ?? 1 }));
       }
       return;
@@ -765,6 +794,8 @@ function App() {
       return;
     }
     if (event.type === "complete" && event.result && "comparison" in event.result) {
+      completedRef.current = true;
+      setCheckpoint(null);
       setRunProgress((current) => ({ ...current, completed: current.total }));
       const batchResult = event.result as BatchResult;
       setResult(batchResult);
@@ -841,7 +872,7 @@ function App() {
     }
   }
 
-  const statusLabel = errorMessage || (statusKey === "reset" ? t.resetDone : t[statusKey]);
+  const statusLabel = errorMessage || (statusKey === "paused" ? (language === "zh" ? "已暂停，可从检查点恢复" : "Paused — checkpoint available") : statusKey === "reset" ? t.resetDone : t[statusKey]);
   const canOpenAnalysis = statusKey === "complete" && !loading && Boolean(result?.comparison?.length);
   const currentModelTestStatus = modelTest.provider === selectedProviderId ? modelTest.status : "idle";
   const modelTestTitle = modelTest.provider === selectedProviderId && modelTest.message ? modelTest.message : t.testRoute;
@@ -986,7 +1017,10 @@ function App() {
             <Languages size={18} />
             <span>{language === "zh" ? "EN" : "中"}</span>
           </button>
-          <button className="icon-button" onClick={run} disabled={loading} title={t.run}>
+          {checkpoint && <button className="icon-button ghost" onClick={() => void run(true)} disabled={loading}>
+            <RefreshCw size={18} /><span>{language === "zh" ? "恢复实验" : "Resume"}</span>
+          </button>}
+          <button className="icon-button" onClick={() => void run()} disabled={loading} title={t.run}>
             {loading ? <RefreshCw className="spin" size={18} /> : <Play size={18} />}
             <span>{t.run}</span>
           </button>

@@ -164,7 +164,7 @@ class SimulationParameters:
     initial_shells_max: float = 40.0
     burn_in_ticks: int = 28
     relief_source: str = "external"
-    public_food_reserve: float = 0.0
+    public_food_reserve: float = 30.0
     reference_meals_per_agent: float = 8.0
     shell_base_price: float = 1.0
     shell_min_price: float = 0.2
