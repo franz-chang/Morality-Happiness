@@ -32,9 +32,9 @@ LLM_PROVIDER_OPTIONS: tuple[dict[str, str], ...] = (
     {
         "id": "deepseek",
         "label": "DeepSeek-V4.1-Flash-1017",
-        "model": "deepseek-flash",
-        "base_url": "https://api.deepseek.com/v1",
-        "description": "界面名称 DeepSeek-V4.1-Flash-1017；API 调用 ID 为 deepseek-flash。OpenAI-Compatible direct-json 行为决策接口。",
+        "model": "deepseek-v4.1-flash",
+        "base_url": "https://api.liangrekui.com/v1",
+        "description": "界面名称 DeepSeek-V4.1-Flash-1017；经 Liangrekui OpenAI-compatible 中转调用。",
     },
     {
         "id": "local-deepseek",
@@ -133,7 +133,7 @@ class LLMProviderConfig:
         if provider == "deepseek":
             return cls(
                 provider=provider,
-                model=str(env_override("DEEPSEEK_MODEL", settings.get("model", "deepseek-flash"))),
+                model=str(env_override("DEEPSEEK_MODEL", settings.get("model", "deepseek-v4.1-flash"))),
                 api_key=str(env_override("DEEPSEEK_API_KEY", settings.get("api_key", "replace-me"))),
                 base_url=str(
                     env_override("DEEPSEEK_BASE_URL", settings.get("base_url", "https://api.deepseek.com/v1"))

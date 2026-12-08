@@ -6,9 +6,9 @@ server:
   port: 38471
 
 simulation:
-  population_size: 120
-  ticks: 560
-  replications: 10
+  population_size: 24
+  ticks: 10
+  replications: 1
   seed: 42
   need_base: 1.5
   food_scale: 1.6
@@ -95,10 +95,10 @@ llm:
       description: "NO.1 API OpenAI 兼容接口；API Key 请填写该站控制台的令牌。Base URL 按官方聊天接口文档设置。"
     deepseek:
       label: "DeepSeek-V4.1-Flash-1017"
-      model: "deepseek-flash"
+      model: "deepseek-v4.1-flash"
       api_key: "这里是API"
-      base_url: "https://api.deepseek.com/v1"
-      description: "界面名称 DeepSeek-V4.1-Flash-1017；API 调用 ID 为 deepseek-flash。OpenAI-Compatible direct-json，不经过 Camel-AI。"
+      base_url: "https://api.liangrekui.com/v1"
+      description: "界面名称 DeepSeek-V4.1-Flash-1017；经 Liangrekui OpenAI-compatible 中转调用，API 调用 ID 为 deepseek-v4.1-flash。"
     local-deepseek:
       label: "本地DeepSeek"
       model: "deepseek-v4-flash"

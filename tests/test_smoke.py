@@ -12,6 +12,11 @@ class SmokeTest(unittest.TestCase):
         self.assertTrue(all(a["peer_perceived_wellbeing"] is None for a in individual["final_agents"]))
         organized = run_batch(["S1"], params)["results"][0]
         self.assertTrue(organized["wellbeing_evaluations"])
+        evaluation = organized["wellbeing_evaluations"][0]
+        self.assertEqual(evaluation["method"], "relative_comparison_prompt")
+        self.assertIn("observer_self", evaluation["learning_material"])
+        self.assertIn("target_visible", evaluation["learning_material"])
+        self.assertIn("comparison", evaluation["learning_material"])
         for agent in organized["final_agents"]:
             self.assertGreaterEqual(agent["objective_wellbeing"], 0)
             self.assertLessEqual(agent["objective_wellbeing"], 100)
@@ -101,14 +106,15 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(scenario["agent_logs"], [])
         self.assertTrue(any(event["type"] == "complete" for event in events))
 
-    def test_config_defaults_follow_long_run_protocol(self) -> None:
+    def test_config_defaults_follow_quick_run_protocol(self) -> None:
         params = SimulationParameters.from_dict({})
-        self.assertEqual(params.ticks, 560)
-        self.assertEqual(params.replications, 10)
+        self.assertEqual(params.ticks, 10)
+        self.assertEqual(params.population_size, 24)
+        self.assertEqual(params.replications, 1)
         self.assertEqual(params.initial_shells_distribution, "uniform")
         self.assertEqual(params.initial_shells_min, 20.0)
         self.assertEqual(params.initial_shells_max, 40.0)
-        self.assertEqual(params.burn_in_ticks, 28)
+        self.assertEqual(params.burn_in_ticks, 10)
         self.assertAlmostEqual(params.chief_leadership_share, 4.0 / 130.0)
         self.assertEqual(params.trade_safety_buffer, 1.5)
 

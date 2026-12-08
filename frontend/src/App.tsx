@@ -126,6 +126,8 @@ type ModelTestState = {
 
 type StreamEvent = {
   type: string;
+  tick?: number;
+  replication?: number;
   parameters?: Parameters;
   scenarios?: Scenario[];
   model_status?: ModelStatus;
@@ -139,9 +141,9 @@ type StreamEvent = {
 };
 
 const defaultParams: Parameters = {
-  population_size: 120,
-  ticks: 560,
-  replications: 10,
+  population_size: 24,
+  ticks: 10,
+  replications: 1,
   seed: 42,
   food_scale: 1.6,
   scarcity_resource_multiplier: 1.21094,
@@ -507,7 +509,7 @@ function App() {
   const [modelOptions, setModelOptions] = useState<ModelOption[]>([
     { id: "rule", label: "规则默认", model: "deterministic-wellbeing-engine", base_url: "", description: "本地规则评分" },
     { id: "openai", label: "NO.1 API（OpenAI兼容）", model: "gpt-4o", base_url: "https://api.rcouyi.com/v1", description: "Base URL 按官方文档配置；请填写该站控制台的 API Key，模型名可按控制台支持列表调整" },
-    { id: "deepseek", label: "DeepSeek-V4.1-Flash-1017", model: "deepseek-flash", base_url: "https://api.deepseek.com/v1", description: "API 调用 ID：deepseek-flash；OpenAI-Compatible direct-json 行为驱动" },
+    { id: "deepseek", label: "DeepSeek-V4.1-Flash-1017", model: "deepseek-v4.1-flash", base_url: "https://api.liangrekui.com/v1", description: "API 调用 ID：deepseek-v4.1-flash；经 Liangrekui OpenAI-compatible 中转的行为驱动" },
     { id: "local-deepseek", label: "本地DeepSeek", model: "deepseek-v4-flash", base_url: "https://uni-api.cstcloud.cn/v1", description: "中国科技云 Uni-API direct-json；优先国内入口并自动备用 Global" },
   ]);
   const [scenarios, setScenarios] = useState<Scenario[]>(fallbackScenarios);
@@ -515,6 +517,7 @@ function App() {
   const [activeScenarioId, setActiveScenarioId] = useState("S1");
   const [result, setResult] = useState<BatchResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [runProgress, setRunProgress] = useState({ completed: 0, total: 0, scenario: "", tick: 0, replication: 1 });
   const [statusKey, setStatusKey] = useState<StatusKey>("ready");
   const [errorMessage, setErrorMessage] = useState("");
   const [language, setLanguage] = useState<Language>(() => {
@@ -631,6 +634,7 @@ function App() {
     setLoading(true);
     setErrorMessage("");
     setStatusKey("running");
+    setRunProgress({ completed: 0, total: selectedScenarioIds.length * Math.max(1, Number(params.replications)) * Math.max(1, Number(params.ticks)), scenario: "", tick: 0, replication: 1 });
     setView("home");
     setIsControlPanelCollapsed(true);
     try {
@@ -720,8 +724,18 @@ function App() {
       return;
     }
     if (event.type === "scenario_start" && event.scenario) {
+      setRunProgress((current) => ({ ...current, scenario: event.scenario!.id, tick: 0, replication: event.replication ?? 1 }));
       setActiveScenarioId(event.scenario.id);
       setResult((current) => upsertScenario(current, event.scenario!, emptyScenarioResult(event.scenario!, current?.model_status ?? emptyModelStatus(String(params.llm_provider ?? "rule")))));
+      return;
+    }
+    if (event.type === "progress" && event.scenario_id && event.tick !== undefined) {
+      const scenarioIndex = selectedScenarioIds.indexOf(event.scenario_id);
+      if (scenarioIndex >= 0) {
+        const ticks = Math.max(1, Number(params.ticks));
+        const completed = (((event.replication ?? 1) - 1) * selectedScenarioIds.length + scenarioIndex) * ticks + event.tick;
+        setRunProgress((current) => ({ ...current, completed: Math.min(current.total, completed), scenario: event.scenario_id!, tick: event.tick!, replication: event.replication ?? 1 }));
+      }
       return;
     }
     if (event.type === "log" && event.log && event.target) {
@@ -751,6 +765,7 @@ function App() {
       return;
     }
     if (event.type === "complete" && event.result && "comparison" in event.result) {
+      setRunProgress((current) => ({ ...current, completed: current.total }));
       const batchResult = event.result as BatchResult;
       setResult(batchResult);
       setActiveScenarioId(batchResult.results[0]?.scenario.id ?? "S1");
@@ -763,6 +778,7 @@ function App() {
     abortReasonRef.current = "reset";
     void fetch(`${apiBase}/api/stop`, { method: "POST" }).catch(() => undefined);
     setResult(null);
+    setRunProgress({ completed: 0, total: 0, scenario: "", tick: 0, replication: 1 });
     setActiveScenarioId(selectedScenarioIds[0] ?? scenarios[0]?.id ?? "S1");
     setErrorMessage("");
     setStatusKey("reset");
@@ -866,7 +882,7 @@ function App() {
 
             <section className="surface analysis-wide">
               <div className="section-heading with-tabs">
-                <h2>{language === "zh" ? "幸福度分析" : "Wellbeing analysis"}</h2>
+                <h2>{language === "zh" ? "幸福感评价" : "Wellbeing evaluation"}</h2>
                 <div className="tabs">
                   {(result?.results ?? []).map((item) => (
                     <button key={item.scenario.id} className={activeScenarioId === item.scenario.id ? "tab active" : "tab"} onClick={() => setActiveScenarioId(item.scenario.id)}>{item.scenario.id}</button>
@@ -1082,19 +1098,21 @@ function App() {
         </aside>
 
         <section className="dashboard">
-          <div className="kpi-row">
-            {kpis.length ? kpis.map(([label, value]) => (
+          <div className="run-progress-card">
+            <div className="run-progress-status"><span>{t.state}</span><strong>{loading ? statusLabel : kpis.length ? statusLabel : t.waiting}</strong></div>
+            <div className="run-progress-detail" role="progressbar" aria-label={language === "zh" ? "实验进度" : "Experiment progress"} aria-valuemin={0} aria-valuemax={100} aria-valuenow={runProgress.total ? Math.round(runProgress.completed / runProgress.total * 100) : 0}>
+              <div className="run-progress-heading"><span>{language === "zh" ? "实验进度" : "Experiment progress"}</span><strong>{runProgress.total ? Math.round(runProgress.completed / runProgress.total * 100) : 0}%</strong></div>
+              <div className="run-progress-track"><div className="run-progress-fill" style={{ width: `${runProgress.total ? runProgress.completed / runProgress.total * 100 : 0}%` }} /></div>
+              <small>{runProgress.scenario ? `${runProgress.scenario} · ${language === "zh" ? `第 ${runProgress.tick}/${params.ticks} 轮` : `Tick ${runProgress.tick}/${params.ticks}`}${Number(params.replications) > 1 ? ` · ${language === "zh" ? `重复 ${runProgress.replication}/${params.replications}` : `Repeat ${runProgress.replication}/${params.replications}`}` : ""}` : language === "zh" ? "尚未开始" : "Not started"}</small>
+            </div>
+          </div>
+          {kpis.length > 0 && <div className="kpi-row">
+            {kpis.map(([label, value]) => (
               <div className="kpi" key={label}>
                 <span>{label}</span>
                 <KpiValue value={value} />
-              </div>
-            )) : (
-              <div className="kpi wide">
-                <span>{t.state}</span>
-                <strong>{t.waiting}</strong>
-              </div>
-            )}
-          </div>
+              </div>))}
+          </div>}
 
           <section className="surface log-surface">
             <div className="section-heading with-tabs">
@@ -1612,6 +1630,14 @@ function WellbeingAnalysis({ result, activeResult, language }: { result: BatchRe
     { key: "avg_objective_wellbeing" as const, label: zh ? "自身幸福度" : "Living-condition wellbeing", color: "#cc8b2e" },
     { key: "avg_peer_perceived_wellbeing" as const, label: zh ? "他人评价幸福度" : "Peer-perceived wellbeing", color: "#7955a4" },
   ];
+  const objective = activeResult?.society_metrics?.avg_objective_wellbeing;
+  const peer = activeResult?.society_metrics?.avg_peer_perceived_wellbeing;
+  const original = activeResult?.society_metrics?.avg_wellbeing;
+  const scoreCards = [
+    { label: zh ? "自身幸福度" : "Living-condition wellbeing", value: objective, color: "#cc8b2e", note: zh ? "食物、产出、身份与贝壳" : "Food, output, rank, and shells" },
+    { label: zh ? "他人评价幸福度" : "Peer-perceived wellbeing", value: peer, color: "#7955a4", note: zh ? "基于可观察信息的同伴评价" : "Peer ratings from observable information" },
+    { label: zh ? "综合幸福感" : "Composite wellbeing", value: original, color: "#2c747a", note: zh ? "系统原有的综合状态评分" : "Existing composite state score" },
+  ];
   const lastTick = Math.max(1, points[points.length - 1]?.tick ?? 1);
   const pathFor = (key: typeof series[number]["key"]) => {
     let open = false;
@@ -1625,6 +1651,13 @@ function WellbeingAnalysis({ result, activeResult, language }: { result: BatchRe
   };
   return <div className="wellbeing-analysis">
     <p className="wellbeing-analysis-note">{zh ? "各情境为热身期后的平均分；他人评价缺失时显示“—”。图中为所选情境的逐轮均值。" : "Scenario averages exclude the warm-up period. A dash means no peer ratings. The chart shows per-round averages for the selected scenario."}</p>
+    <div className="wellbeing-score-grid" aria-label={zh ? "所选情境幸福感评价" : "Selected scenario wellbeing evaluation"}>
+      {scoreCards.map((card) => <div className="wellbeing-score-card" key={card.label} style={{ borderTopColor: card.color }}>
+        <span>{card.label}</span>
+        <strong>{format(card.value)}</strong>
+        <small>{card.note}</small>
+      </div>)}
+    </div>
     <div className="analysis-table-wrap"><table className="analysis-table">
       <thead><tr><th>{zh ? "情境" : "Scenario"}</th>{series.map((item) => <th key={item.key}>{item.label}</th>)}</tr></thead>
       <tbody>{rows.map((row) => <tr key={row.scenario.id}><th>{row.scenario.id}</th>{series.map((item) => <td key={item.key}>{format(row.society_metrics[item.key])}</td>)}</tr>)}</tbody>

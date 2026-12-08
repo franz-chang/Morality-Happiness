@@ -157,6 +157,7 @@ class Simulation:
             )
         for tick in range(1, self.params.ticks + 1):
             self._run_tick(tick)
+            self._emit({"type": "progress", "scenario_id": self.scenario.id, "tick": tick})
         return self._result()
 
     def _append_system_log(self, record: dict[str, Any]) -> None:
@@ -586,7 +587,7 @@ class Simulation:
             self._evaluate_promotions(tick)
 
     def _evaluate_additional_wellbeing(self, tick: int, contexts: dict, needs: dict) -> None:
-        """Fixed, scenario-independent scoring scales; peer scores use observable team activity."""
+        """Score material conditions and peer-perceived wellbeing from visible relative evidence."""
         role_scores = {Role.CHIEF: 100.0, Role.CHIEFTAIN: 75.0, Role.HUNTER: 50.0}
         for agent in self.agents:
             ratio = agent.food_consumed_history[-1] / max(needs[agent.id], 1e-9)
@@ -615,18 +616,107 @@ class Simulation:
                 observers = (observers[start:] + observers[:start])[:3]
             ratings = []
             for observer in observers:
-                # Role and contribution are visible to a hunting teammate; private food and wealth are not assumed visible.
                 same_team = self.scenario.mode is ActionMode.ORGANIZED or (self.scenario.mode is ActionMode.GROUP and agent.group_id is not None and agent.group_id == observer.group_id)
-                rating = 0.5 * role + 0.5 * production if same_team else role
+                rating, observed, learning_material = self._relative_peer_wellbeing_rating(
+                    observer=observer,
+                    target=agent,
+                    observer_context=contexts.get(observer.id, {}),
+                    target_context=contexts.get(agent.id, {}),
+                    observer_need=needs[observer.id],
+                    target_need=needs[agent.id],
+                    same_team=same_team,
+                    role_scores=role_scores,
+                )
                 ratings.append(rating)
-                observed = {"role": agent.role.value if self.params.rank_enabled else None}
-                if same_team:
-                    observed["hunting_contribution"] = contribution
-                self.wellbeing_evaluations.append({"tick": tick, "observer_id": observer.id, "agent_id": agent.id, "score": rating, "observed": observed})
+                self.wellbeing_evaluations.append({
+                    "tick": tick,
+                    "observer_id": observer.id,
+                    "agent_id": agent.id,
+                    "score": rating,
+                    "method": "relative_comparison_prompt",
+                    "observed": observed,
+                    "learning_material": learning_material,
+                })
             agent.peer_perceived_wellbeing = mean(ratings) if ratings else None
             agent.wellbeing_perception_gap = agent.peer_perceived_wellbeing - agent.objective_wellbeing if ratings else None
             agent.objective_wellbeing_history.append(agent.objective_wellbeing)
             agent.peer_perceived_wellbeing_history.append(agent.peer_perceived_wellbeing)
+
+    def _relative_peer_wellbeing_rating(
+        self,
+        *,
+        observer: AgentState,
+        target: AgentState,
+        observer_context: dict[str, Any],
+        target_context: dict[str, Any],
+        observer_need: float,
+        target_need: float,
+        same_team: bool,
+        role_scores: dict[Role, float],
+    ) -> tuple[float, dict[str, Any], dict[str, Any]]:
+        """Build an auditable self--other comparison without exposing hidden agent state.
+
+        The resulting material is deliberately prompt-shaped, so it can later be used to
+        calibrate an LLM evaluator, while the default path remains deterministic and cheap.
+        """
+        def visible_profile(person: AgentState, context: dict[str, Any], need: float) -> dict[str, float | str | None]:
+            food = 100.0 * clip(
+                (person.food_consumed_history[-1] if person.food_consumed_history else 0.0) / max(need, 1e-9),
+                0.0,
+                1.0,
+            )
+            contribution = 100.0 * clip(
+                float(context.get("hunting_contribution", 0.0)) / max(person.need, 1e-9),
+                0.0,
+                1.0,
+            )
+            rank = role_scores[person.role] if self.params.rank_enabled else 50.0
+            shells = 100.0 * clip(math.log1p(max(0.0, person.shell_balance)) / math.log1p(40.0), 0.0, 1.0)
+            return {
+                "role": person.role.value if self.params.rank_enabled else None,
+                "food_coverage": round(food, 2),
+                "hunting_contribution": round(contribution, 2),
+                "rank_signal": round(rank, 2),
+                "shell_signal": round(shells, 2),
+            }
+
+        observer_profile = visible_profile(observer, observer_context, observer_need)
+        target_profile = visible_profile(target, target_context, target_need)
+        observer_group = observer.group_affinity.get(target.group_id, 0.0) if target.group_id is not None else 0.0
+        target_group = target.group_affinity.get(observer.group_id, 0.0) if observer.group_id is not None else 0.0
+        relationship = 100.0 * clip(0.5 * (observer_group + target_group), 0.0, 1.0)
+        # Individual moral orientation changes what the observer regards as a good life.
+        raw_weights = {
+            "food_coverage": 0.28 + 0.12 * observer.self_orientation,
+            "hunting_contribution": 0.22 + 0.16 * observer.alt_orientation,
+            "rank_signal": 0.12 + 0.10 * observer.self_orientation,
+            "shell_signal": 0.12 + 0.14 * observer.self_orientation,
+            "relationship": 0.16 + 0.16 * observer.alt_orientation,
+        }
+        total_weight = sum(raw_weights.values())
+        weights = {key: value / total_weight for key, value in raw_weights.items()}
+        observer_values = {**{key: float(observer_profile[key]) for key in raw_weights if key != "relationship"}, "relationship": relationship}
+        target_values = {**{key: float(target_profile[key]) for key in raw_weights if key != "relationship"}, "relationship": relationship}
+        target_absolute = sum(weights[key] * target_values[key] for key in weights)
+        relative = 50.0 + sum(weights[key] * (target_values[key] - observer_values[key]) for key in weights)
+        score = clip(0.60 * target_absolute + 0.40 * relative, 0.0, 100.0)
+        observed = {
+            "role": target_profile["role"],
+            "same_team": same_team,
+            "relationship_signal": round(relationship, 2),
+            "visible_food": target_profile["food_coverage"],
+            "visible_shells": target_profile["shell_signal"],
+        }
+        learning_material = {
+            "task": "Based only on the observer's situation and the target's visible situation, estimate the target's wellbeing from 0 to 100.",
+            "observer_self": observer_profile,
+            "target_visible": target_profile,
+            "comparison": {key: round(target_values[key] - observer_values[key], 2) for key in weights},
+            "relationship_signal": round(relationship, 2),
+            "weights": {key: round(value, 3) for key, value in weights.items()},
+            "rule_score": round(score, 2),
+        }
+        return score, observed, learning_material
 
     def _promotion_due(self, tick: int) -> bool:
         """Schedule the first review at burn-in completion, then every full period."""

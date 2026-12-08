@@ -650,6 +650,62 @@ h2 {
   margin-bottom: 12px;
 }
 
+.run-progress-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 0.62fr);
+  align-items: center;
+  gap: 28px;
+  margin-bottom: 12px;
+  padding: 18px 22px;
+  border: 1px solid #d8e1dc;
+  border-radius: 13px;
+  background: #fff;
+}
+
+.run-progress-status span,
+.run-progress-detail small {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.run-progress-status strong {
+  display: block;
+  margin-top: 5px;
+  font-size: 19px;
+}
+
+.run-progress-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.run-progress-track {
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e8eeea;
+}
+
+.run-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--teal);
+  transition: width 180ms ease;
+}
+
+.run-progress-detail small {
+  margin-top: 7px;
+}
+
+@media (max-width: 760px) {
+  .run-progress-card { grid-template-columns: 1fr; gap: 14px; }
+}
+
 .kpi {
   min-height: 74px;
   padding: 14px;
@@ -846,6 +902,48 @@ h2 {
   color: #62736d;
   font-size: 0.92rem;
   line-height: 1.5;
+}
+
+.wellbeing-score-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 16px;
+}
+
+.wellbeing-score-card {
+  display: grid;
+  gap: 4px;
+  min-height: 106px;
+  padding: 13px 15px;
+  border: 1px solid #dce7e1;
+  border-top: 4px solid var(--teal);
+  border-radius: 12px;
+  background: #fbfdfb;
+}
+
+.wellbeing-score-card span {
+  color: #52655e;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.wellbeing-score-card strong {
+  color: #20312b;
+  font-size: 1.65rem;
+  line-height: 1.05;
+}
+
+.wellbeing-score-card small {
+  color: #74847e;
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+@media (max-width: 760px) {
+  .wellbeing-score-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .wellbeing-trend {
