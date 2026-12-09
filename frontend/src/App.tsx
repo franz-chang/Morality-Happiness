@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Upload,
   ArrowLeft,
   Languages,
   Network,
@@ -15,6 +16,8 @@ import {
 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { HuntingAnimation } from "./HuntingAnimation";
+import { parseExperiment } from "./experimentImport";
+import { createHtmlReport } from "./htmlReport";
 
 type Parameters = Record<string, number | string | boolean>;
 
@@ -508,30 +511,38 @@ function isAbortError(error: unknown) {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
+const reportElement = document.getElementById("experiment-report");
+const savedReport = reportElement ? JSON.parse(reportElement.textContent || "{}") as { result: BatchResult; language: Language; scenario: string } : null;
+
 function App() {
-  const [params, setParams] = useState<Parameters>(defaultParams);
+  const [params, setParams] = useState<Parameters>({ ...defaultParams, ...savedReport?.result.parameters });
   const [modelOptions, setModelOptions] = useState<ModelOption[]>([
     { id: "rule", label: "规则默认", model: "deterministic-wellbeing-engine", base_url: "", description: "本地规则评分" },
     { id: "openai", label: "NO.1 API（OpenAI兼容）", model: "gpt-4o", base_url: "https://api.rcouyi.com/v1", description: "Base URL 按官方文档配置；请填写该站控制台的 API Key，模型名可按控制台支持列表调整" },
     { id: "deepseek", label: "DeepSeek-V4.1-Flash-1017", model: "deepseek-v4.1-flash", base_url: "https://api.liangrekui.com/v1", description: "API 调用 ID：deepseek-v4.1-flash；经 Liangrekui OpenAI-compatible 中转的行为驱动" },
     { id: "local-deepseek", label: "本地DeepSeek", model: "deepseek-v4-flash", base_url: "https://uni-api.cstcloud.cn/v1", description: "中国科技云 Uni-API direct-json；优先国内入口并自动备用 Global" },
   ]);
-  const [scenarios, setScenarios] = useState<Scenario[]>(fallbackScenarios);
-  const [selectedScenarioIds, setSelectedScenarioIds] = useState<string[]>(fallbackScenarios.map((s) => s.id));
-  const [activeScenarioId, setActiveScenarioId] = useState("S1");
-  const [groupScenarioId, setGroupScenarioId] = useState("");
-  const [result, setResult] = useState<BatchResult | null>(null);
+  const [scenarios, setScenarios] = useState<Scenario[]>(savedReport?.result.scenarios ?? fallbackScenarios);
+  const [selectedScenarioIds, setSelectedScenarioIds] = useState<string[]>((savedReport?.result.scenarios ?? fallbackScenarios).map((s) => s.id));
+  const [activeScenarioId, setActiveScenarioId] = useState(savedReport?.scenario ?? "S1");
+  const [result, setResult] = useState<BatchResult | null>(savedReport?.result ?? null);
   const [loading, setLoading] = useState(false);
   const [runProgress, setRunProgress] = useState({ completed: 0, total: 0, scenario: "", tick: 0, replication: 1 });
-  const [statusKey, setStatusKey] = useState<StatusKey>("ready");
+  const [statusKey, setStatusKey] = useState<StatusKey>(savedReport ? "complete" : "ready");
   const [checkpoint, setCheckpoint] = useState<Checkpoint | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
+  const [importError, setImportError] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const importInputRef = useRef<HTMLInputElement>(null);
   const [language, setLanguage] = useState<Language>(() => {
+    if (savedReport) return savedReport.language;
     if (typeof window === "undefined") return "zh";
-    return window.localStorage.getItem("morality_happiness_language") === "en" ? "en" : "zh";
+    try { return window.localStorage.getItem("morality_happiness_language") === "en" ? "en" : "zh"; }
+    catch { return "zh"; }
   });
-  const [view, setView] = useState<"home" | "analysis">("home");
-  const analysisRef = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState<"home" | "analysis">(savedReport ? "analysis" : "home");
   const runAbortRef = useRef<AbortController | null>(null);
   const abortReasonRef = useRef<"stop" | "reset" | null>(null);
   const pausedRef = useRef(false);
@@ -540,6 +551,7 @@ function App() {
   const [isControlPanelCollapsed, setIsControlPanelCollapsed] = useState(false);
   const t = copy[language];
   useEffect(() => {
+    if (savedReport) return;
     fetch(`${apiBase}/api/checkpoint`).then((response) => response.json()).then((data: Checkpoint) => {
       if (data.available && data.status !== "complete") setCheckpoint(data);
     }).catch(() => undefined);
@@ -552,6 +564,7 @@ function App() {
   });
 
   useEffect(() => {
+    if (savedReport) return;
     Promise.all([
       fetch(`${apiBase}/api/defaults`).then((res) => res.json()),
       fetch(`${apiBase}/api/scenarios`).then((res) => res.json()),
@@ -574,12 +587,6 @@ function App() {
   const activeResult = useMemo(() => {
     return result?.results.find((item) => item.scenario.id === activeScenarioId) ?? result?.results[0] ?? null;
   }, [activeScenarioId, result]);
-  const groupResult = useMemo(() => {
-    const rows = result?.results ?? [];
-    return rows.find((item) => item.scenario.id === groupScenarioId)
-      ?? rows.find((item) => item.scenario.mode === "group")
-      ?? rows[0] ?? null;
-  }, [groupScenarioId, result]);
 
   const kpis = useMemo(() => {
     if (!result?.comparison?.length || !hasAnalysisWindow(result.parameters)) return [];
@@ -829,7 +836,7 @@ function App() {
     setLanguage((current) => {
       const next = current === "zh" ? "en" : "zh";
       if (typeof window !== "undefined") {
-        window.localStorage.setItem("morality_happiness_language", next);
+        try { window.localStorage.setItem("morality_happiness_language", next); } catch { /* Offline files may restrict storage. */ }
       }
       return next;
     });
@@ -841,42 +848,63 @@ function App() {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = "morality_happiness_experiment_data.json";
+    const scenarioIds = [...new Set(result.results.map((row) => row.scenario.id))].sort();
+    const dateParts = new Intl.DateTimeFormat("en", {
+      timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+    }).formatToParts(new Date());
+    const datePart = (type: string) => dateParts.find((part) => part.type === type)?.value ?? "";
+    const date = `${datePart("year")}${datePart("month")}${datePart("day")}`;
+    const { ticks, replications = 1, population_size } = result.parameters;
+    anchor.download = `${scenarioIds.join("")}_${ticks}_${replications}_${population_size}_${date}.json`;
     anchor.click();
     URL.revokeObjectURL(url);
   }
 
-  async function exportAnalysisImage() {
-    if (!analysisRef.current) return;
-    const node = analysisRef.current;
-    const width = Math.max(1, Math.ceil(node.scrollWidth));
-    const height = Math.max(1, Math.ceil(node.scrollHeight));
-    const clone = node.cloneNode(true) as HTMLElement;
-    clone.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
-    clone.style.width = `${width}px`;
-    clone.style.minHeight = `${height}px`;
-    clone.style.background = "#f4f6f2";
-    const serialized = new XMLSerializer().serializeToString(clone);
-    const css = collectCssText();
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml"><style>${css}</style>${serialized}</div></foreignObject></svg>`;
-    const svgBlob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
-    const svgUrl = URL.createObjectURL(svgBlob);
+  async function importExperiment(file: File) {
+    setImporting(true);
+    setImportError("");
     try {
-      const image = await loadImage(svgUrl);
-      const scale = Math.min(2, window.devicePixelRatio || 1);
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.ceil(width * scale);
-      canvas.height = Math.ceil(height * scale);
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error("canvas unavailable");
-      context.fillStyle = "#f4f6f2";
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      downloadUrl(canvas.toDataURL("image/png"), "morality_happiness_analysis.png");
+      const imported = parseExperiment(await file.text()) as BatchResult;
+      setResult(imported);
+      setParams({ ...defaultParams, ...imported.parameters });
+      setSelectedScenarioIds(imported.results.map((row) => row.scenario.id));
+      setActiveScenarioId(imported.results[0].scenario.id);
+      setStatusKey("complete");
+      setErrorMessage("");
+      const ticks = Math.max(1, Number(imported.parameters.ticks));
+      const repeats = Math.max(1, Number(imported.parameters.replications ?? 1));
+      const total = ticks * repeats * imported.results.length;
+      setRunProgress({ completed: total, total, scenario: imported.results[0].scenario.id, tick: ticks, replication: repeats });
+      setIsControlPanelCollapsed(true);
+      setView("analysis");
     } catch {
-      downloadUrl(svgUrl, "morality_happiness_analysis.svg");
+      setImportError(language === "zh" ? "导入失败：请选择本系统导出的完整 JSON 实验结果，文件需包含参数、场景结果和对比数据。原结果已保留。" : "Import failed: choose a complete experiment JSON exported by this app, including parameters, results and comparison. Your existing results are preserved.");
     } finally {
-      URL.revokeObjectURL(svgUrl);
+      setImporting(false);
+      if (importInputRef.current) importInputRef.current.value = "";
+    }
+  }
+
+  const importControl = <>
+    <input ref={importInputRef} type="file" accept=".json,application/json" hidden aria-label={language === "zh" ? "选择实验结果 JSON" : "Choose experiment JSON"} onChange={(event) => { const file = event.target.files?.[0]; if (file) void importExperiment(file); }} />
+    <button className="icon-button ghost text-button" disabled={loading || importing} onClick={() => importInputRef.current?.click()} title={language === "zh" ? "导入实验结果 JSON" : "Import experiment JSON"}>
+      <Upload size={18} /><span>{importing ? (language === "zh" ? "导入中…" : "Importing…") : (language === "zh" ? "导入" : "Import")}</span>
+    </button>
+  </>;
+
+  async function exportAnalysisHtml() {
+    if (!result) return;
+    setExporting(true);
+    setExportError("");
+    try {
+      const html = await createHtmlReport(result, language, activeScenarioId);
+      const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+      downloadUrl(url, "morality_happiness_analysis.html");
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setExportError(language === "zh" ? "HTML 报告导出失败，请刷新页面后重试。" : "HTML export failed. Refresh the page and try again.");
+    } finally {
+      setExporting(false);
     }
   }
 
@@ -890,7 +918,7 @@ function App() {
       <main className="app-shell">
         <header className="topbar">
           <div>
-            <p className="eyebrow">Morality Happiness Lab</p>
+            <p className="eyebrow">Morality Happiness Lab{savedReport ? (language === "zh" ? " · 离线实验报告" : " · Offline experiment report") : ""}</p>
             <h1>{t.analysisTitle}</h1>
           </div>
           <div className="run-cluster">
@@ -898,18 +926,21 @@ function App() {
               <Languages size={18} />
               <span>{language === "zh" ? "EN" : "中"}</span>
             </button>
-            <button className="icon-button ghost text-button" onClick={exportAnalysisImage} title={t.exportResult}>
+            {importControl}
+            <button className="icon-button ghost text-button" onClick={exportAnalysisHtml} disabled={exporting} title={language === "zh" ? "导出可离线查看的 HTML 报告" : "Export offline HTML report"}>
               <Download size={18} />
-              <span>{t.exportResult}</span>
+              <span>{exporting ? (language === "zh" ? "导出中…" : "Exporting…") : t.exportResult}</span>
             </button>
-            <button className="icon-button" onClick={() => setView("home")} title={t.back}>
+            {savedReport ? <button className="icon-button ghost text-button" onClick={downloadJson}><Download size={18} /><span>{language === "zh" ? "导出 JSON" : "Export JSON"}</span></button> : <button className="icon-button" onClick={() => setView("home")} title={t.back}>
               <ArrowLeft size={18} />
               <span>{t.back}</span>
-            </button>
+            </button>}
           </div>
         </header>
 
-        <section className="analysis-page" ref={analysisRef}>
+        {importError && <p className="analysis-warning" role="alert">{importError}</p>}
+        {exportError && <p className="analysis-warning" role="alert">{exportError}</p>}
+        <section className="analysis-page">
           {!hasAnalysisWindow(result.parameters) && <div className="analysis-warning" role="status">
             {language === "zh" ? `无有效分析数据：实验共 ${result.parameters.ticks} 轮，热身期 ${result.parameters.burn_in_ticks} 轮。请在参数中将热身期设得小于总轮数后重新运行。逐轮趋势与分组记录仍可查看。` : `No analysis data: ${result.parameters.ticks} ticks and ${result.parameters.burn_in_ticks} warm-up ticks. Set a shorter warm-up and rerun. Per-tick trends and group records remain available.`}
           </div>}
@@ -922,37 +953,39 @@ function App() {
               <ComparisonBars result={result} language={language} />
             </section>
 
-            <section className="surface analysis-wide">
-              <div className="section-heading with-tabs">
-                <h2>{language === "zh" ? "幸福感评价" : "Wellbeing evaluation"}</h2>
-                <div className="tabs">
-                  {(result?.results ?? []).map((item) => (
-                    <button key={item.scenario.id} className={activeScenarioId === item.scenario.id ? "tab active" : "tab"} onClick={() => setActiveScenarioId(item.scenario.id)}>{item.scenario.id}</button>
-                  ))}
-                </div>
+            <section className="surface">
+              <div className="section-heading">
+                <h2>{t.fitHeatmap}</h2>
               </div>
-              <WellbeingAnalysis result={result} activeResult={activeResult} language={language} />
+              <MoralHeatmap result={result} language={language} />
+            </section>
+
+            <section className="surface analysis-wide">
+              <div className="section-heading">
+                <h2>{language === "zh" ? "幸福感评价" : "Wellbeing evaluation"}</h2>
+              </div>
+              <WellbeingAnalysis result={result} language={language} />
             </section>
 
             <section className="surface analysis-wide">
               <div className="section-heading">
                 <h2>{t.economyComparison}</h2>
               </div>
-              {hasAnalysisWindow(result.parameters) ? <EconomyComparison result={result} activeResult={activeResult} language={language} /> : <NoAnalysisData language={language} />}
+              {hasAnalysisWindow(result.parameters) ? <EconomyComparison result={result} language={language} /> : <NoAnalysisData language={language} />}
             </section>
 
-            <section className="surface">
+            <section className="surface analysis-wide">
               <div className="section-heading">
                 <h2>{t.roleComparison}</h2>
               </div>
-              {hasAnalysisWindow(result.parameters) ? <RoleComparison result={activeResult} language={language} /> : <NoAnalysisData language={language} />}
+              {hasAnalysisWindow(result.parameters) ? <RoleScenarioPanels result={result} language={language} /> : <NoAnalysisData language={language} />}
             </section>
 
-            <section className="surface">
+            <section className="surface analysis-wide">
               <div className="section-heading">
                 <h2>{t.roleMobility}</h2>
               </div>
-              <PromotionEvents result={activeResult} language={language} />
+              <RoleScenarioPanels result={result} language={language} events />
             </section>
 
             <section className="surface">
@@ -969,37 +1002,30 @@ function App() {
               <MoralBars result={result} metric="avg_wellbeing" language={language} />
             </section>
 
-            <section className="surface wide">
-              <div className="section-heading with-tabs">
-                <h2>{t.wellbeingTrend}</h2>
-                <div className="tabs">
-                  {(result?.results ?? []).map((item) => (
-                    <button
-                      key={item.scenario.id}
-                      className={activeScenarioId === item.scenario.id ? "tab active" : "tab"}
-                      onClick={() => setActiveScenarioId(item.scenario.id)}
-                    >
-                      {item.scenario.id}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <TimeSeries result={activeResult} language={language} />
-            </section>
-
-            <section className="surface">
+            <section className="surface analysis-wide">
               <div className="section-heading">
-                <h2>{t.fitHeatmap}</h2>
+                <h2>{t.wellbeingTrend}</h2>
               </div>
-              <MoralHeatmap result={result} language={language} />
+              <div className="wellbeing-dynamics-grid">
+                <WellbeingScenarioTrend rows={result.results} warmup={numberValue(result.parameters.burn_in_ticks)} language={language} fixedMetric="avg_wellbeing" />
+                <WellbeingScenarioTrend rows={result.results} warmup={numberValue(result.parameters.burn_in_ticks)} language={language} fixedMetric="minimum_survival_rate" />
+              </div>
             </section>
 
-            <section className="surface network-surface">
-              <div className="section-heading with-tabs">
-                <div className="heading-left"><Network size={18} /><h2>{t.groupNetwork}</h2></div>
-                <div className="tabs">{result.results.map((item) => <button key={item.scenario.id} className={groupResult?.scenario.id === item.scenario.id ? "tab active" : "tab"} onClick={() => setGroupScenarioId(item.scenario.id)}>{item.scenario.id}</button>)}</div>
+            <section className="surface network-surface analysis-wide">
+              <div className="section-heading">
+                <Network size={18} /><h2>{t.groupNetwork}</h2>
               </div>
-              <GroupNetwork result={groupResult} language={language} />
+              <div className="group-comparison-grid">
+                {["S2", "S5"].map((id) => {
+                  const item = result.results.find((row) => row.scenario.id === id) ?? null;
+                  return <section className="group-comparison-card" key={id} aria-label={`${id} ${t.groupNetwork}`}>
+                    <h3><span>{id}</span>{language === "zh" ? (id === "S2" ? "匮乏 · 抱团行动" : "丰裕 · 抱团行动") : (id === "S2" ? "Scarcity · Group hunting" : "Abundance · Group hunting")}</h3>
+                    {item ? <GroupNetwork result={item} language={language} sizeScale={Math.max(1, ...result.results.flatMap((row) => row.group_records.map((record) => numberValue(record.size))))} /> : <div className="analysis-empty">{language === "zh" ? `${id} 未在本次实验中运行。` : `${id} was not run in this experiment.`}</div>}
+                  </section>;
+                })}
+              </div>
+              <p className="group-comparison-note">{language === "zh" ? "默认展示最后一个有记录的轮次，可切换已保留的历史轮次。S1、S4 为强组织总体行动，S3、S6 为各自行动，不包含抱团分组。" : "Defaults to the last recorded tick; retained earlier ticks can be selected. S1/S4 use organized collective action; S3/S6 use individual action and have no hunting groups."}{Number(result.parameters.replications) > 1 ? (language === "zh" ? "多次重复实验展示第 1 次重复的结构。" : "For repeated experiments, the structure shown is from replication 1.") : ""}</p>
             </section>
           </div>
         </section>
@@ -1028,13 +1054,14 @@ function App() {
             <Languages size={18} />
             <span>{language === "zh" ? "EN" : "中"}</span>
           </button>
-          {checkpoint && <button className="icon-button ghost resume-button" onClick={() => void run(true)} disabled={loading}>
+          {checkpoint && <button className="icon-button ghost resume-button" onClick={() => void run(true)} disabled={loading || importing}>
             <RefreshCw size={18} /><span>{language === "zh" ? "恢复实验" : "Resume"}</span>
           </button>}
-          <button className="icon-button" onClick={() => void run()} disabled={loading} title={t.run}>
+          <button className="icon-button" onClick={() => void run()} disabled={loading || importing} title={t.run}>
             {loading ? <RefreshCw className="spin" size={18} /> : <Play size={18} />}
             <span>{t.run}</span>
           </button>
+          {importControl}
           <button className="icon-button ghost text-button export-data-button" onClick={downloadJson} disabled={!result} title={t.downloadJson}>
             <Download size={18} />
             <span>{t.exportButton}</span>
@@ -1042,6 +1069,7 @@ function App() {
         </div>
       </header>
 
+      {importError && <p className="analysis-warning" role="alert">{importError}</p>}
       <section className={`workspace ${isControlPanelCollapsed ? "parameters-collapsed" : ""}`}>
         <aside className={`control-panel ${isControlPanelCollapsed ? "is-collapsed" : ""}`}>
           <button
@@ -1343,27 +1371,6 @@ function appendScenarioLog(
   return upsertScenario(current, scenario, nextScenarioResult);
 }
 
-function collectCssText() {
-  const chunks: string[] = [];
-  for (const sheet of Array.from(document.styleSheets)) {
-    try {
-      chunks.push(Array.from(sheet.cssRules).map((rule) => rule.cssText).join("\n"));
-    } catch {
-      // Cross-origin stylesheets are ignored; this app uses local CSS for export.
-    }
-  }
-  return chunks.join("\n");
-}
-
-function loadImage(url: string) {
-  return new Promise<HTMLImageElement>((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("image export failed"));
-    image.src = url;
-  });
-}
-
 function downloadUrl(url: string, filename: string) {
   const anchor = document.createElement("a");
   anchor.href = url;
@@ -1470,7 +1477,7 @@ function formatParamValue(value: number, precision: number) {
   return precision === 0 ? String(Math.round(value)) : value.toFixed(precision);
 }
 
-function EconomyComparison({ result, activeResult, language }: { result: BatchResult | null; activeResult: ScenarioResult | null; language: Language }) {
+function EconomyComparison({ result, language }: { result: BatchResult | null; language: Language }) {
   const rows = result?.comparison ?? [];
   const t = copy[language];
   if (!rows.length) return <EmptyChart />;
@@ -1493,7 +1500,7 @@ function EconomyComparison({ result, activeResult, language }: { result: BatchRe
               const tradeVolume = numberValue(row.total_trade_volume_meals);
               return (
                 <tr key={String(row.scenario_id)}>
-                  <th>{String(row.scenario_id)}</th>
+                  <th>{String(row.scenario_id)}<span className="wellbeing-scenario-name">{language === "zh" ? String(row.scenario_name ?? result?.results.find((item) => item.scenario.id === row.scenario_id)?.scenario.name ?? "") : scenarioNameEn[String(row.scenario_id)] ?? String(row.scenario_name ?? "")}</span></th>
                   <td>{numberValue(row.avg_shell_balance).toFixed(2)}</td>
                   <td>{numberValue(row.shell_gini_index).toFixed(3)}</td>
                   <td>
@@ -1509,47 +1516,70 @@ function EconomyComparison({ result, activeResult, language }: { result: BatchRe
           </tbody>
         </table>
       </div>
-      <TradeProfileRadar result={result} activeResult={activeResult} language={language} />
+      <TradeProfileRadar result={result} language={language} />
     </div>
   );
 }
 
-function TradeProfileRadar({ result, activeResult, language }: { result: BatchResult | null; activeResult: ScenarioResult | null; language: Language }) {
+function TradeProfileRadar({ result, language }: { result: BatchResult | null; language: Language }) {
   const t = copy[language];
-  const trade = activeResult?.trade_metrics ?? {};
-  if (!activeResult) return <div className="radar-empty">{t.waiting}</div>;
-  const rows = result?.comparison ?? [];
-  const maxTrade = Math.max(1, ...rows.map((row) => numberValue(row.total_trade_volume_meals)));
-  const maxRounds = Math.max(1, ...rows.map((row) => numberValue(row.trade_rounds)));
+  const rows = [...(result?.results ?? [])].sort((a, b) => a.scenario.id.localeCompare(b.scenario.id));
+  if (!rows.length) return <div className="radar-empty">{t.waiting}</div>;
+  const colors: Record<string, string> = { S1: "#2c747a", S2: "#c78a2c", S3: "#7955a4", S4: "#bf5b51", S5: "#497aaf", S6: "#698640" };
+  const maxTrade = Math.max(1e-9, ...rows.map((row) => numberValue(row.trade_metrics?.total_trade_volume_meals)));
+  const maxRounds = Math.max(1, ...rows.map((row) => numberValue(row.trade_metrics?.trade_rounds)));
+  const maxPrice = Math.max(1e-9, ...rows.map((row) => numberValue(row.trade_metrics?.avg_normalized_market_price)));
+  const normalized = (value: unknown, scale = 1) => typeof value === "number" && Number.isFinite(value) ? value / scale * 100 : null;
   return (
-    <div className="radar-panel">
-      <div className="radar-panel-heading">
-        <strong>{t.tradeProfile}</strong>
-        <span>{activeResult.scenario.id}</span>
-      </div>
-      <RadarChart
-        axes={[t.participationRate, t.selfSufficiency, t.tradeVolume, t.tradeRounds, t.marketPrice]}
-        series={[{
-          label: activeResult.scenario.id,
-          color: "var(--teal)",
+    <div className="trade-profile-section">
+      <h3 className="trade-profile-title">{t.tradeProfile}</h3>
+      <div className="trade-profile-grid">
+        {rows.map((row) => {
+          const trade = row.trade_metrics ?? {};
+          return <section className="radar-panel" key={row.scenario.id} aria-label={`${row.scenario.id} ${t.tradeProfile}`}>
+            <div className="radar-panel-heading"><strong>{row.scenario.id}</strong><span>{language === "zh" ? row.scenario.name : scenarioNameEn[row.scenario.id]}</span></div>
+            <RadarChart
+              axes={[t.participationRate, t.selfSufficiency, t.tradeVolume, t.tradeRounds, t.marketPrice]}
+              maximum={100}
+              series={[{
+          label: row.scenario.id,
+          color: colors[row.scenario.id],
           values: [
-            numberValue(trade.trade_participation_rate) * 100,
-            numberValue(trade.food_self_sufficiency_rate) * 100,
-            (numberValue(trade.total_trade_volume_meals) / maxTrade) * 100,
-            (numberValue(trade.trade_rounds) / maxRounds) * 100,
-            Math.min(100, (numberValue(trade.avg_normalized_market_price) / 4) * 100),
+            normalized(trade.trade_participation_rate),
+            normalized(trade.food_self_sufficiency_rate),
+            normalized(trade.total_trade_volume_meals, maxTrade),
+            normalized(trade.trade_rounds, maxRounds),
+            normalized(trade.avg_normalized_market_price, maxPrice),
           ],
-        }]}
-      />
+              }]} />
+          </section>;
+        })}
+      </div>
+      <p className="trade-radar-note">{language === "zh" ? "参与率、自给率采用 0–100%；成交餐数、交易轮次和价格按本次各情境最大值归一化。缺失值留空。" : "Participation and self-sufficiency use 0–100%. Volume, rounds and price are normalized to the maximum across these scenarios. Missing values are left blank."}</p>
     </div>
   );
 }
 
-function RoleComparison({ result, language }: { result: ScenarioResult | null; language: Language }) {
+function RoleScenarioPanels({ result, language, events = false }: { result: BatchResult; language: Language; events?: boolean }) {
+  const rows = [...result.results].sort((a, b) => a.scenario.id.localeCompare(b.scenario.id));
+  const roles = rows.flatMap((row) => Object.values(row.role_metrics ?? {}));
+  const maxima = ["avg_shell_balance", "avg_food_allocated", "avg_wellbeing", "avg_hunting_contribution"].map((key) => key === "avg_wellbeing" ? 100 : Math.max(1e-9, ...roles.map((role) => numberValue(role[key]))));
+  return <>
+    <div className="trade-profile-grid role-scenario-grid">
+      {rows.map((row) => <section className="role-scenario-card" key={row.scenario.id}>
+        <h3><span>{row.scenario.id}</span>{language === "zh" ? row.scenario.name : scenarioNameEn[row.scenario.id]}</h3>
+        {events ? <PromotionEvents result={row} language={language} /> : <RoleComparison result={row} language={language} maxima={maxima} />}
+      </section>)}
+    </div>
+    <p className="group-comparison-note">{events ? (language === "zh" ? "每个场景展示最近 10 条身份变动记录。" : "Shows the latest 10 role changes for each scenario.") : (language === "zh" ? "各场景雷达图使用统一刻度，数值明细见各卡片。" : "All scenario radar charts share the same scales; each card lists the actual values.")}{Number(result.parameters.replications) > 1 ? (language === "zh" ? "身份成员与变动记录展示第 1 次重复实验，分层指标为重复实验均值。" : "Membership and changes are from replication 1; role metrics are averaged across replications.") : ""}</p>
+  </>;
+}
+
+function RoleComparison({ result, language, maxima }: { result: ScenarioResult | null; language: Language; maxima?: number[] }) {
   const t = copy[language];
   const roles = result?.role_metrics ?? {};
   const order = ["chief", "chieftain", "hunter"];
-  if (!result || !Object.keys(roles).length) return <EmptyChart />;
+  if (!result || !Object.keys(roles).length) return <div className="analysis-empty">{language === "zh" ? "暂无身份分层数据。" : "No role breakdown data available."}</div>;
   return (
     <div className="role-analysis-layout">
       <div className="radar-panel">
@@ -1559,6 +1589,7 @@ function RoleComparison({ result, language }: { result: ScenarioResult | null; l
         </div>
         <RadarChart
           axes={[t.roleShells, t.roleFood, t.roleWellbeing, t.huntingContribution]}
+          maximum={maxima}
           series={order.map((role) => {
             const metric = roles[role] ?? {};
             return {
@@ -1596,9 +1627,9 @@ function RoleComparison({ result, language }: { result: ScenarioResult | null; l
   );
 }
 
-type RadarSeries = { label: string; color: string; values: number[] };
+type RadarSeries = { label: string; color: string; values: Array<number | null> };
 
-function RadarChart({ axes, series }: { axes: string[]; series: RadarSeries[] }) {
+function RadarChart({ axes, series, maximum }: { axes: string[]; series: RadarSeries[]; maximum?: number | number[] }) {
   const size = 310;
   const center = size / 2;
   const radius = 98;
@@ -1608,9 +1639,9 @@ function RadarChart({ axes, series }: { axes: string[]; series: RadarSeries[] })
     return { x: center + Math.cos(angle) * radius * ratio, y: center + Math.sin(angle) * radius * ratio };
   };
   const axisPoints = axes.map((_, index) => pointsAt(1, index));
-  const maxima = axes.map((_, index) => Math.max(1, ...series.map((entry) => numberValue(entry.values[index]))));
-  const polygonPoints = (values: number[]) => values.map((value, index) => {
-    const point = pointsAt(Math.min(1, numberValue(value) / maxima[index]), index);
+  const maxima = axes.map((_, index) => (Array.isArray(maximum) ? maximum[index] : maximum) ?? Math.max(1, ...series.map((entry) => numberValue(entry.values[index]))));
+  const polygonPoints = (values: Array<number | null>) => values.map((value, index) => {
+    const point = pointsAt(Math.max(0, Math.min(1, numberValue(value) / maxima[index])), index);
     return `${point.x},${point.y}`;
   }).join(" ");
   return (
@@ -1627,10 +1658,18 @@ function RadarChart({ axes, series }: { axes: string[]; series: RadarSeries[] })
         ))}
         {series.map((entry) => (
           <g key={entry.label}>
-            <polygon points={polygonPoints(entry.values)} fill={entry.color} fillOpacity="0.16" stroke={entry.color} strokeWidth="2" className="radar-series" />
+            {entry.values.every((value) => value !== null) ? <polygon points={polygonPoints(entry.values)} fill={entry.color} fillOpacity={series.length > 3 ? "0.04" : "0.16"} stroke={entry.color} strokeWidth="2" className="radar-series"><title>{entry.label}</title></polygon> : entry.values.map((value, index) => {
+              const nextIndex = (index + 1) % axes.length;
+              const nextValue = entry.values[nextIndex];
+              if (value === null || nextValue == null) return null;
+              const start = pointsAt(Math.max(0, Math.min(1, value / maxima[index])), index);
+              const end = pointsAt(Math.max(0, Math.min(1, nextValue / maxima[nextIndex])), nextIndex);
+              return <line key={`edge-${index}`} x1={start.x} y1={start.y} x2={end.x} y2={end.y} stroke={entry.color} strokeWidth="2" />;
+            })}
             {entry.values.map((value, index) => {
-              const point = pointsAt(Math.min(1, numberValue(value) / maxima[index]), index);
-              return <circle key={`${entry.label}-${index}`} cx={point.x} cy={point.y} r="3" fill={entry.color} />;
+              if (value === null) return null;
+              const point = pointsAt(Math.max(0, Math.min(1, numberValue(value) / maxima[index])), index);
+              return <circle key={`${entry.label}-${index}`} cx={point.x} cy={point.y} r="3" fill={entry.color}><title>{`${entry.label} · ${axes[index]}: ${value.toFixed(1)}`}</title></circle>;
             })}
           </g>
         ))}
@@ -1649,6 +1688,15 @@ function RadarChart({ axes, series }: { axes: string[]; series: RadarSeries[] })
 
 function PromotionEvents({ result, language }: { result: ScenarioResult | null; language: Language }) {
   const t = copy[language];
+  const roleName = (code: unknown, label: unknown) => {
+    const names: Record<string, string> = {
+      chief: t.chief, chieftain: t.chieftain, hunter: t.hunter,
+      首领: t.chief, 酋长: t.chieftain, 猎人: t.hunter,
+    };
+    return names[String(code ?? "").trim().toLowerCase()]
+      ?? names[String(label ?? "").trim().toLowerCase()]
+      ?? String(label ?? code ?? "—");
+  };
   const events = (result?.promotion_events ?? []).slice(-10).reverse();
   if (!result || !events.length) {
     return <div className="no-events">{t.noPromotion}</div>;
@@ -1659,7 +1707,7 @@ function PromotionEvents({ result, language }: { result: ScenarioResult | null; 
         <div className="promotion-row" key={`${String(event.tick)}-${String(event.agent_id)}-${index}`}>
           <span className="promotion-tick">T{String(event.tick)}</span>
           <strong>A{String(event.agent_id)}</strong>
-          <span>{String(event.old_role_label ?? event.old_role)} → {String(event.new_role_label ?? event.new_role)}</span>
+          <span>{roleName(event.old_role, event.old_role_label)} → {roleName(event.new_role, event.new_role_label)}</span>
           <span className="promotion-shells">{t.eventShells} {numberValue(event.shell_balance).toFixed(1)}</span>
         </div>
       ))}
@@ -1676,59 +1724,83 @@ function NoAnalysisData({ language }: { language: Language }) {
   return <div className="analysis-empty" role="status">{language === "zh" ? "热身期后没有可分析的轮次。请减少热身期或增加实验轮数后重新运行。" : "No ticks remain after warm-up. Reduce warm-up or increase ticks and rerun."}</div>;
 }
 
-function WellbeingAnalysis({ result, activeResult, language }: { result: BatchResult | null; activeResult: ScenarioResult | null; language: Language }) {
+function WellbeingAnalysis({ result, language }: { result: BatchResult | null; language: Language }) {
   const rows = result?.results ?? [];
   if (!rows.length) return <EmptyChart />;
   const zh = language === "zh";
   const valid = hasAnalysisWindow(result?.parameters);
   const format = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value.toFixed(1) : "—";
-  const points = activeResult?.time_series ?? [];
   const series = [
-    { key: "avg_wellbeing" as const, label: zh ? "原有幸福感" : "Original wellbeing", color: "#2c747a" },
+    { key: "avg_wellbeing" as const, label: zh ? "综合幸福感" : "Composite wellbeing", color: "#2c747a" },
     { key: "avg_objective_wellbeing" as const, label: zh ? "自身幸福度" : "Living-condition wellbeing", color: "#cc8b2e" },
     { key: "avg_peer_perceived_wellbeing" as const, label: zh ? "他人评价幸福度" : "Peer-perceived wellbeing", color: "#7955a4" },
   ];
-  const objective = valid ? activeResult?.society_metrics?.avg_objective_wellbeing : null;
-  const peer = valid ? activeResult?.society_metrics?.avg_peer_perceived_wellbeing : null;
-  const original = valid ? activeResult?.society_metrics?.avg_wellbeing : null;
-  const scoreCards = [
-    { label: zh ? "自身幸福度" : "Living-condition wellbeing", value: objective, color: "#cc8b2e", note: zh ? "食物、产出、身份与贝壳" : "Food, output, rank, and shells" },
-    { label: zh ? "他人评价幸福度" : "Peer-perceived wellbeing", value: peer, color: "#7955a4", note: zh ? "基于可观察信息的同伴评价" : "Peer ratings from observable information" },
-    { label: zh ? "综合幸福感" : "Composite wellbeing", value: original, color: "#2c747a", note: zh ? "系统原有的综合状态评分" : "Existing composite state score" },
-  ];
-  const lastTick = Math.max(1, points[points.length - 1]?.tick ?? 1);
-  const pathFor = (key: typeof series[number]["key"]) => {
-    let open = false;
-    return points.map((point) => {
-      const value = point[key];
-      if (typeof value !== "number" || !Number.isFinite(value)) { open = false; return ""; }
-      const command = open ? "L" : "M";
-      open = true;
-      return `${command} ${40 + point.tick / lastTick * 700} ${205 - value * 1.6}`;
-    }).join(" ");
-  };
   return <div className="wellbeing-analysis">
-    <p className="wellbeing-analysis-note">{zh ? "各情境为热身期后的平均分；数据缺失时显示“—”。图中为所选情境的逐轮均值，包含热身期。" : "Scenario averages exclude warm-up; missing values are shown as dashes. The per-round chart includes warm-up."}</p>
+    <p className="wellbeing-analysis-note">{zh ? "表格汇总各情境热身期后的平均分；下方趋势图同时比较所有已运行情境，包含热身期。数据缺失时显示“—”。" : "The table shows post-warm-up averages for each scenario. The chart compares all available scenarios, including warm-up. Missing values are shown as dashes."}</p>
     {!valid && <NoAnalysisData language={language} />}
-    <div className="wellbeing-score-grid" aria-label={zh ? "所选情境幸福感评价" : "Selected scenario wellbeing evaluation"}>
-      {scoreCards.map((card) => <div className="wellbeing-score-card" key={card.label} style={{ borderTopColor: card.color }}>
-        <span>{card.label}</span>
-        <strong>{format(card.value)}</strong>
-        <small>{card.note}</small>
-      </div>)}
-    </div>
     <div className="analysis-table-wrap"><table className="analysis-table">
       <thead><tr><th>{zh ? "情境" : "Scenario"}</th>{series.map((item) => <th key={item.key}>{item.label}</th>)}</tr></thead>
-      <tbody>{rows.map((row) => <tr key={row.scenario.id}><th>{row.scenario.id}</th>{series.map((item) => <td key={item.key}>{valid ? format(row.society_metrics[item.key]) : "—"}</td>)}</tr>)}</tbody>
+      <tbody>{rows.map((row) => <tr key={row.scenario.id}><th>{row.scenario.id}<span className="wellbeing-scenario-name">{zh ? row.scenario.name : scenarioNameEn[row.scenario.id] ?? row.scenario.name}</span></th>{series.map((item) => <td key={item.key}>{valid ? format(row.society_metrics[item.key]) : "—"}</td>)}</tr>)}</tbody>
     </table></div>
-    {points.length > 0 && <div className="wellbeing-trend">
-      <div className="radar-legend">{series.map((item) => <span key={item.key}><i style={{ background: item.color }} />{item.label}</span>)}</div>
-      <svg viewBox="0 0 780 245" className="chart" role="img" aria-label={zh ? "幸福度逐轮变化" : "Wellbeing by round"}>
-        {[0, 50, 100].map((value) => <g key={value}><line x1="40" x2="740" y1={205 - value * 1.6} y2={205 - value * 1.6} stroke="#e3eae6" /><text x="32" y={209 - value * 1.6} textAnchor="end" className="tick-label">{value}</text></g>)}
-        {series.map((item) => <path key={item.key} d={pathFor(item.key)} fill="none" stroke={item.color} strokeWidth="2.5" />)}
-        <text x="40" y="228" className="tick-label">0</text><text x="740" y="228" textAnchor="end" className="tick-label">{lastTick}</text>
-      </svg>
-    </div>}
+    <WellbeingScenarioTrend rows={rows} warmup={numberValue(result?.parameters.burn_in_ticks)} language={language} />
+  </div>;
+}
+
+function WellbeingScenarioTrend({ rows, warmup, language, fixedMetric }: { rows: ScenarioResult[]; warmup: number; language: Language; fixedMetric?: "avg_wellbeing" | "minimum_survival_rate" }) {
+  const [selectedMetric, setMetric] = useState<"avg_wellbeing" | "avg_objective_wellbeing" | "avg_peer_perceived_wellbeing" | "minimum_survival_rate">("avg_wellbeing");
+  const metric = fixedMetric ?? selectedMetric;
+  const zh = language === "zh";
+  const metrics = fixedMetric ? [
+    { key: "avg_wellbeing" as const, label: zh ? "平均幸福" : "Average wellbeing" },
+    { key: "minimum_survival_rate" as const, label: zh ? "最低保障率（%）" : "Survival floor (%)" },
+  ] : [
+    { key: "avg_wellbeing" as const, label: zh ? "综合幸福感" : "Composite wellbeing" },
+    { key: "avg_objective_wellbeing" as const, label: zh ? "自身幸福度" : "Living-condition wellbeing" },
+    { key: "avg_peer_perceived_wellbeing" as const, label: zh ? "他人评价幸福度" : "Peer-perceived wellbeing" },
+  ];
+  const colors: Record<string, string> = { S1: "#2c747a", S2: "#c78a2c", S3: "#7955a4", S4: "#bf5b51", S5: "#497aaf", S6: "#698640" };
+  const scenarios = [...rows].sort((a, b) => a.scenario.id.localeCompare(b.scenario.id));
+  const dashFor = (id: string) => Number(id.slice(1)) > 3 ? "7 3" : undefined;
+  const available = (point: TimePoint) => typeof point[metric] === "number" && Number.isFinite(point[metric]);
+  const lastTick = Math.max(1, ...scenarios.map((row) => row.time_series[row.time_series.length - 1]?.tick ?? 0));
+  const toX = (tick: number) => 50 + tick / lastTick * 790;
+  const toY = (value: number) => 265 - value * 2.2;
+  const plottedValue = (point: TimePoint) => (point[metric] as number) * (metric === "minimum_survival_rate" ? 100 : 1);
+  const pathFor = (points: TimePoint[]) => {
+    let open = false;
+    return points.map((point) => {
+      if (!available(point)) { open = false; return ""; }
+      const command = open ? "L" : "M";
+      open = true;
+      return `${command}${toX(point.tick)},${toY(plottedValue(point))}`;
+    }).join(" ");
+  };
+  const hasPoints = scenarios.some((row) => row.time_series.some(available));
+  return <div className="wellbeing-trend">
+    <div className="wellbeing-trend-header">
+      <strong>{fixedMetric ? metrics.find((item) => item.key === metric)?.label : (zh ? "六情境幸福感趋势对比" : "Wellbeing trends across scenarios")}</strong>
+      {!fixedMetric && <div className="tabs" aria-label={zh ? "幸福感指标" : "Wellbeing metric"}>{metrics.map((item) => <button key={item.key} className={metric === item.key ? "tab active" : "tab"} aria-pressed={metric === item.key} onClick={() => setMetric(item.key)}>{item.label}</button>)}</div>}
+    </div>
+    <div className="radar-legend wellbeing-scenario-legend">{scenarios.map((row) => <span key={row.scenario.id}><svg viewBox="0 0 32 10" aria-hidden="true"><line x1="1" x2="31" y1="5" y2="5" stroke={colors[row.scenario.id]} strokeWidth="2.3" strokeDasharray={dashFor(row.scenario.id)} /></svg>{row.scenario.id}{!row.time_series.some(available) ? (zh ? "（暂无数据）" : " (no data)") : ""}</span>)}</div>
+    {hasPoints ? <svg viewBox="0 0 900 310" className="chart wellbeing-scenario-chart" role="img" aria-label={`${metrics.find((item) => item.key === metric)?.label}: ${scenarios.map((row) => row.scenario.id).join(", ")}`}>
+      {warmup > 0 && <g><rect x="50" y="45" width={Math.min(warmup, lastTick) / lastTick * 790} height="220" fill="#f4efdf" /><text x="58" y="30" className="tick-label">{zh ? "浅色区域为热身期" : "Shaded area: warm-up"}</text></g>}
+      {[0, 25, 50, 75, 100].map((value) => <g key={value}><line x1="50" x2="840" y1={toY(value)} y2={toY(value)} stroke="#e3eae6" /><text x="40" y={toY(value) + 4} textAnchor="end" className="tick-label">{value}</text></g>)}
+      {Array.from(new Set([0, Math.round(lastTick / 4), Math.round(lastTick / 2), Math.round(lastTick * 3 / 4), lastTick])).map((tick) => <text key={tick} x={toX(tick)} y="286" textAnchor="middle" className="tick-label">{tick}</text>)}
+      <text x="880" y="286" textAnchor="end" className="tick-label">{zh ? "轮次" : "Tick"}</text>
+      {scenarios.map((row) => {
+        const points = row.time_series.filter(available);
+        const last = points[points.length - 1];
+        return <g key={row.scenario.id}>
+          <path d={pathFor(row.time_series)} fill="none" stroke={colors[row.scenario.id]} strokeWidth="2.3" strokeDasharray={dashFor(row.scenario.id)} strokeLinejoin="round"><title>{row.scenario.id} · {row.scenario.name}</title></path>
+          {last && <circle cx={toX(last.tick)} cy={toY(plottedValue(last))} r="3.5" fill={colors[row.scenario.id]}><title>{`${row.scenario.id} · T${last.tick}: ${plottedValue(last).toFixed(1)}${metric === "minimum_survival_rate" ? "%" : ""}`}</title></circle>}
+        </g>;
+      })}
+    </svg> : <div className="analysis-empty">{zh ? "该指标暂无逐轮数据；缺失评价不会按零分绘制。" : "No per-round values for this metric. Missing ratings are not plotted as zero."}</div>}
+    <div className="radar-legend line-style-legend" aria-label={zh ? "线型说明" : "Line styles"}>
+      <strong>{zh ? "线型说明" : "Line styles"}</strong>
+      <span><svg viewBox="0 0 32 10" aria-hidden="true"><line x1="1" x2="31" y1="5" y2="5" stroke="currentColor" strokeWidth="2.3" /></svg>{zh ? "实线＝匮乏情境（S1–S3）" : "Solid = scarcity (S1–S3)"}</span>
+      <span><svg viewBox="0 0 32 10" aria-hidden="true"><line x1="1" x2="31" y1="5" y2="5" stroke="currentColor" strokeWidth="2.3" strokeDasharray="7 3" /></svg>{zh ? "虚线＝丰裕情境（S4–S6）" : "Dashed = abundance (S4–S6)"}</span>
+    </div>
   </div>;
 }
 
@@ -1736,81 +1808,76 @@ function ComparisonBars({ result, language }: { result: BatchResult | null; lang
   const rows = result?.comparison ?? [];
   if (!rows.length) return <EmptyChart />;
   if (!hasAnalysisWindow(result?.parameters)) return <NoAnalysisData language={language} />;
-  const t = copy[language];
-  const width = 760;
-  const height = 260;
-  const maxWellbeing = 100;
-  const maxFood = Math.max(1, ...rows.map((row) => numberValue(row.avg_food_allocated)));
-  const band = width / rows.length;
-  return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="chart">
-      <line x1="34" y1="212" x2={width - 20} y2="212" className="axis" />
-      {rows.map((row, index) => {
-        const x = 42 + index * band;
-        const wellbeingH = (numberValue(row.avg_wellbeing) / maxWellbeing) * 170;
-        const foodH = (numberValue(row.avg_food_allocated) / maxFood) * 170;
-        return (
-          <g key={String(row.scenario_id)}>
-            <rect x={x} y={212 - wellbeingH} width="24" height={wellbeingH} rx="3" className="bar wellbeing" />
-            <rect x={x + 30} y={212 - foodH} width="24" height={foodH} rx="3" className="bar food" />
-            <text x={x + 27} y="236" textAnchor="middle" className="tick-label">{row.scenario_id}</text>
-          </g>
-        );
-      })}
-      <text x="44" y="24" className="legend wellbeing-text">{t.wellbeing}</text>
-      <text x="104" y="24" className="legend food-text">{t.food}</text>
-    </svg>
-  );
+  const maxFood = Math.max(0, ...rows.map((row) => numberValue(row.avg_food_allocated)));
+  const roughStep = (maxFood || 1) / 4;
+  const magnitude = 10 ** Math.floor(Math.log10(roughStep));
+  const foodMaximum = Math.ceil(roughStep / magnitude) * magnitude * 4;
+  const metrics = [
+    { key: "avg_wellbeing", title: language === "zh" ? "平均幸福（分）" : "Average wellbeing (score)", maximum: 100, color: "wellbeing", digits: 1 },
+    { key: "avg_food_allocated", title: language === "zh" ? "人均分得肉量（食物单位／轮）" : "Allocated food (units/agent/tick)", maximum: foodMaximum, color: "food", digits: 2 },
+  ];
+  const band = 360 / rows.length;
+  const barWidth = Math.min(32, band * 0.55);
+  return <div className="scenario-bar-grid">
+    {metrics.map((metric) => <section className="scenario-bar-panel" key={metric.key}>
+      <h3>{metric.title}</h3>
+      <svg viewBox="0 0 420 260" className="chart scenario-bar-chart" role="img" aria-label={metric.title}>
+        {[0, 1, 2, 3, 4].map((step) => {
+          const value = metric.maximum * step / 4;
+          const y = 225 - step * 45;
+          return <g key={step}><line x1="44" x2="405" y1={y} y2={y} stroke="#e3eae6" /><text x="37" y={y + 4} textAnchor="end" className="tick-label">{value.toLocaleString(language === "zh" ? "zh-CN" : "en", { maximumSignificantDigits: 3 })}</text></g>;
+        })}
+        {rows.map((row, index) => {
+          const raw = row[metric.key];
+          const valid = typeof raw === "number" && Number.isFinite(raw);
+          const height = valid ? raw / metric.maximum * 180 : 0;
+          const cx = 44 + (index + 0.5) * band;
+          return <g key={String(row.scenario_id)}>
+            {valid && <rect x={cx - barWidth / 2} y={225 - height} width={barWidth} height={height} rx="3" className={`bar ${metric.color}`}><title>{`${row.scenario_id} · ${metric.title}: ${raw.toFixed(metric.digits)}`}</title></rect>}
+            <text x={cx} y={217 - height} textAnchor="middle" className={`bar-value ${metric.color}-text`}>{valid ? raw.toFixed(metric.digits) : "—"}</text>
+            <text x={cx} y="247" textAnchor="middle" className="tick-label">{row.scenario_id}</text>
+          </g>;
+        })}
+      </svg>
+    </section>)}
+  </div>;
 }
 
 function MoralBars({ result, metric, language }: { result: BatchResult | null; metric: string; language: Language }) {
   const rows = result?.results ?? [];
   if (!rows.length) return <EmptyChart />;
   if (!hasAnalysisWindow(result?.parameters)) return <NoAnalysisData language={language} />;
-  const width = 520;
+  const width = Math.max(540, rows.length * 144 + 40);
   const height = 260;
   const values = rows.flatMap((scenario) => moralOrder.map((moral) => numberValue(scenario.moral_type_metrics[moral]?.[metric])));
   const maxValue = Math.max(metric === "avg_wellbeing" ? 100 : 1, ...values);
-  const scenarioBand = width / rows.length;
-  const barWidth = Math.max(6, Math.min(14, scenarioBand / 6));
+  const scenarioBand = (width - 40) / rows.length;
+  const slotWidth = Math.min(30, scenarioBand / 5);
+  const barWidth = 20;
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="chart">
+    <div>
+    <div className="radar-legend">{moralOrder.map((moral) => <span key={moral}><i style={{ background: moralColors[moral] }} />{moralLabel(rows[0].moral_type_metrics[moral]?.label, moral, language)}</span>)}</div>
+    <div className="bar-chart-scroll">
+    <svg viewBox={`0 0 ${width} ${height}`} className="chart labeled-moral-chart" style={{ minWidth: width }} role="img" aria-label={metric === "avg_wellbeing" ? copy[language].moralWellbeing : copy[language].moralFood}>
       <line x1="24" y1="210" x2={width - 10} y2="210" className="axis" />
       {rows.map((scenario, sIndex) => (
         <g key={scenario.scenario.id}>
           {moralOrder.map((moral, mIndex) => {
             const value = numberValue(scenario.moral_type_metrics[moral]?.[metric]);
             const h = (value / maxValue) * 164;
-            const x = 34 + sIndex * scenarioBand + mIndex * (barWidth + 3);
-            return <rect key={moral} x={x} y={210 - h} width={barWidth} height={h} rx="3" fill={moralColors[moral]} />;
+            const x = 20 + sIndex * scenarioBand + (scenarioBand - slotWidth * 4) / 2 + mIndex * slotWidth;
+            const raw = scenario.moral_type_metrics[moral]?.[metric];
+            return <g key={moral}>
+              <rect x={x} y={210 - h} width={barWidth} height={h} rx="3" fill={moralColors[moral]} />
+              <text x={x + barWidth / 2} y={202 - h} textAnchor="middle" className="bar-value">{typeof raw === "number" && Number.isFinite(raw) ? raw.toFixed(metric === "avg_wellbeing" ? 1 : 2) : "—"}</text>
+            </g>;
           })}
-          <text x={42 + sIndex * scenarioBand} y="234" className="tick-label">{scenario.scenario.id}</text>
+          <text x={20 + (sIndex + 0.5) * scenarioBand} y="234" textAnchor="middle" className="tick-label">{scenario.scenario.id}</text>
         </g>
       ))}
     </svg>
-  );
-}
-
-function TimeSeries({ result, language }: { result: ScenarioResult | null; language: Language }) {
-  if (!result?.time_series?.length) return <EmptyChart />;
-  const t = copy[language];
-  const width = 780;
-  const height = 260;
-  const points = result.time_series;
-  const maxTick = Math.max(1, points[points.length - 1].tick);
-  const toX = (tick: number) => 36 + (tick / maxTick) * (width - 66);
-  const toY = (value: number) => 210 - (value / 100) * 170;
-  const wellbeingPath = points.map((point, index) => `${index ? "L" : "M"} ${toX(point.tick)} ${toY(point.avg_wellbeing)}`).join(" ");
-  const survivalPath = points.map((point, index) => `${index ? "L" : "M"} ${toX(point.tick)} ${toY(point.minimum_survival_rate * 100)}`).join(" ");
-  return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="chart">
-      <line x1="34" y1="210" x2={width - 20} y2="210" className="axis" />
-      <line x1="34" y1="40" x2="34" y2="210" className="axis" />
-      <path d={wellbeingPath} className="line wellbeing-line" />
-      <path d={survivalPath} className="line survival-line" />
-      <text x="48" y="28" className="legend wellbeing-text">{t.avgWellbeing}</text>
-      <text x="142" y="28" className="legend survival-text">{t.survival}</text>
-    </svg>
+    </div>
+    </div>
   );
 }
 
@@ -1851,36 +1918,65 @@ function heatColor(value: number) {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
-function GroupNetwork({ result, language }: { result: ScenarioResult | null; language: Language }) {
+function GroupNetwork({ result, language, sizeScale }: { result: ScenarioResult | null; language: Language; sizeScale?: number }) {
+  const [chosenTick, setChosenTick] = useState<number | null>(null);
+  const [chosenGroup, setChosenGroup] = useState<string | null>(null);
+  const zh = language === "zh";
   const records = result?.group_records ?? [];
-  const width = 520;
-  const height = 260;
   if (!result) return <div className="analysis-empty">{language === "zh" ? "暂无场景数据。" : "No scenario data."}</div>;
   if (!records.length) return <div className="analysis-empty" role="status">{result.scenario.mode === "group" ? (language === "zh" ? "当前抱团场景暂无分组记录。" : "No group records are available for this scenario.") : (language === "zh" ? `当前 ${result.scenario.id} 场景不包含抱团分组，请选择 S2 或 S5 查看。` : `${result.scenario.id} does not use hunting groups. Select S2 or S5 to view groups.`)}</div>;
-  const lastTick = Math.max(...records.map((record) => numberValue(record.tick)));
-  const last = records.filter((record) => numberValue(record.tick) === lastTick).slice(-24);
-  const maxSize = Math.max(1, ...last.map((record) => numberValue(record.size)));
-  return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="chart network-chart">
-      {last.map((record, index) => {
-        const angle = (Math.PI * 2 * index) / Math.max(1, last.length);
-        const radius = 78;
-        const cx = width / 2 + Math.cos(angle) * radius;
-        const cy = height / 2 + Math.sin(angle) * radius;
-        const size = 12 + (numberValue(record.size) / maxSize) * 24;
-        const stability = numberValue(record.group_stability);
-        return (
-          <g key={`${record.group_id}-${index}`}>
-            <line x1={width / 2} y1={height / 2} x2={cx} y2={cy} className="network-link" />
-            <circle cx={cx} cy={cy} r={size} fill={moralColors[String(record.dominant_moral_type)] ?? "#83908b"} opacity={0.82} />
-            <circle cx={cx} cy={cy} r={size * stability} fill="none" className="stability-ring" />
-            <text x={cx} y={cy + 4} textAnchor="middle" className="node-label">{record.group_id}</text>
-          </g>
-        );
+  const ticks = [...new Set(records.map((record) => numberValue(record.tick)))].sort((a, b) => a - b);
+  const tick = chosenTick !== null && ticks.includes(chosenTick) ? chosenTick : ticks[ticks.length - 1];
+  const groups = records.filter((record) => numberValue(record.tick) === tick).sort((a, b) => numberValue(a.group_id) - numberValue(b.group_id));
+  const maxSize = sizeScale ?? Math.max(1, ...records.map((record) => numberValue(record.size)));
+  const population = groups.reduce((sum, record) => sum + numberValue(record.size), 0);
+  const food = groups.reduce((sum, record) => sum + numberValue(record.group_total_food), 0);
+  const selected = groups.find((record) => String(record.group_id) === chosenGroup) ?? groups[0];
+  const format = (value: unknown, digits = 2) => typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—";
+  const percent = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(0)}%` : "—";
+  const width = 520;
+  const columns = groups.length > 9 ? 4 : 3;
+  const height = Math.ceil(groups.length / columns) * 118 + 12;
+  return <div className="group-detail">
+    <div className="group-toolbar">
+      <label>{zh ? "查看轮次" : "Recorded tick"}<select value={tick} onChange={(event) => setChosenTick(Number(event.target.value))}>{ticks.map((value) => <option key={value} value={value}>T{value}</option>)}</select></label>
+      <span>{zh ? `保留 T${ticks[0]}–T${ticks[ticks.length - 1]}，共 ${ticks.length} 个轮次` : `${ticks.length} retained ticks: T${ticks[0]}–T${ticks[ticks.length - 1]}`}</span>
+    </div>
+    <div className="group-stat-grid">
+      {[[zh ? "群体数量" : "Groups", groups.length], [zh ? "参与人数" : "Members", population], [zh ? "平均群体人数" : "Mean group size", (population / groups.length).toFixed(1)], [zh ? "记录食物总量" : "Recorded food", food.toFixed(2)]].map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}
+    </div>
+    <p className="group-visual-note">{zh ? "每个圆代表一个群体：面积表示人数（两场景统一尺度），颜色表示主导道德类型，外环填充表示稳定性。点击群体查看明细。统计基于所选轮次已保留的记录，较早轮次的记录可能不完整。" : "Each circle is a group: area shows size on a shared scale, color shows the dominant moral type, and the outer arc shows stability. Select a group for details. Statistics use retained records; earlier ticks may be incomplete."}</p>
+    <svg viewBox={`0 0 ${width} ${height}`} className="group-bubble-chart" role="group" aria-label={zh ? `${result.scenario.id} 第 ${tick} 轮群体分布` : `${result.scenario.id} group distribution at T${tick}`}>
+      {groups.map((record, index) => {
+        const cx = (index % columns + 0.5) * width / columns;
+        const cy = Math.floor(index / columns) * 118 + 56;
+        const radius = 35 * Math.sqrt(Math.max(0, numberValue(record.size)) / maxSize);
+        const ringRadius = radius + 5;
+        const circumference = 2 * Math.PI * ringRadius;
+        const stability = Math.max(0, Math.min(1, numberValue(record.group_stability)));
+        const color = moralColors[String(record.dominant_moral_type)] ?? "#83908b";
+        const select = () => setChosenGroup(String(record.group_id));
+        return <g key={String(record.group_id)} className="group-bubble" role="button" tabIndex={0} aria-pressed={selected === record} aria-label={`G${record.group_id} · ${record.size} ${zh ? "人" : "members"}`} onClick={select} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(); } }}>
+          <title>{`G${record.group_id} · ${record.size} ${zh ? "人" : "members"} · ${zh ? "稳定性" : "Stability"} ${percent(record.group_stability)}`}</title>
+          <circle className="group-selection" cx={cx} cy={cy} r={ringRadius + 6} fill="none" stroke={selected === record ? "#2c747a" : "transparent"} strokeWidth="1.5" />
+          <circle cx={cx} cy={cy} r={ringRadius} fill="none" stroke="#e0e7df" strokeWidth="3" />
+          <circle cx={cx} cy={cy} r={ringRadius} fill="none" stroke={color} strokeWidth="3" strokeDasharray={`${circumference * stability} ${circumference}`} transform={`rotate(-90 ${cx} ${cy})`} />
+          <circle cx={cx} cy={cy} r={radius} fill={color} opacity="0.9" />
+          <text x={cx} y={cy - 3} textAnchor="middle" className="group-bubble-id">G{record.group_id}</text>
+          <text x={cx} y={cy + 14} textAnchor="middle" className="group-bubble-size">{record.size} {zh ? "人" : "members"}</text>
+        </g>;
       })}
-      <circle cx={width / 2} cy={height / 2} r="14" className="network-core" />
     </svg>
-  );
+    <div className="radar-legend group-moral-legend">{moralOrder.map((moral) => <span key={moral}><i style={{ background: moralColors[moral] }} />{moralLabel(result.moral_type_metrics[moral]?.label, moral, language)}</span>)}</div>
+    {selected && <div className="group-selected-detail">
+      <strong>{zh ? "所选群体" : "Selected group"} G{selected.group_id} · {moralLabel(result.moral_type_metrics[String(selected.dominant_moral_type)]?.label, String(selected.dominant_moral_type), language)}</strong>
+      <dl>{[[zh ? "食物总量" : "Food", format(selected.group_total_food)], [zh ? "人均食物" : "Food per member", numberValue(selected.size) > 0 ? format(numberValue(selected.group_total_food) / numberValue(selected.size)) : "—"], [zh ? "稳定性" : "Stability", percent(selected.group_stability)], [zh ? "协作水平" : "Coordination", format(selected.group_coordination)], [zh ? "收益基尼" : "Food Gini", format(selected.group_gini_index, 3)], [zh ? "共享规范" : "Sharing norm", format(selected.share_norm)]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    </div>}
+    <div className="analysis-table-wrap group-record-table"><table className="analysis-table">
+      <thead><tr>{[zh ? "群体" : "Group", zh ? "人数" : "Size", zh ? "食物" : "Food", zh ? "稳定性" : "Stability", zh ? "收益基尼" : "Gini"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
+      <tbody>{groups.map((record) => <tr key={String(record.group_id)}><th><button className="group-record-button" aria-pressed={selected === record} onClick={() => setChosenGroup(String(record.group_id))}>G{record.group_id}</button></th><td>{record.size}</td><td>{format(record.group_total_food)}</td><td>{percent(record.group_stability)}</td><td>{format(record.group_gini_index, 3)}</td></tr>)}</tbody>
+    </table></div>
+  </div>;
 }
 
 function SystemLog({ result, language }: { result: ScenarioResult | null; language: Language }) {

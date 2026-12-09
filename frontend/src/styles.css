@@ -895,6 +895,23 @@ h2 {
   fill: var(--gold);
 }
 
+.bar-value {
+  fill: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  paint-order: stroke;
+  stroke: #fff;
+  stroke-width: 2px;
+  stroke-linejoin: round;
+}
+.bar-chart-scroll { max-width: 100%; overflow-x: auto; }
+.bar-chart-scroll .labeled-moral-chart { height: auto; }
+.scenario-bar-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 18px; }
+.scenario-bar-panel { min-width: 0; }
+.scenario-bar-panel h3 { margin: 0 0 8px; font-size: 14px; line-height: 1.5; color: var(--ink); }
+.scenario-bar-panel .scenario-bar-chart { height: auto; }
+
 .tick-label,
 .legend,
 .node-label {
@@ -1017,9 +1034,80 @@ h2 {
   margin-top: 20px;
 }
 
+.group-comparison-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.group-comparison-card {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fbfdfb;
+}
+.group-comparison-card h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+.group-comparison-card h3 span { color: var(--teal); }
+.group-comparison-note { margin: 16px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.group-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.group-toolbar label { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; }
+.group-toolbar select { padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); background: #fff; }
+.group-toolbar > span, .group-visual-note { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.group-stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.group-stat-grid > div { display: grid; gap: 5px; background: #edf3ee; border-radius: 8px; padding: 10px; }
+.group-stat-grid span { color: var(--muted); font-size: 11px; }
+.group-stat-grid strong { color: var(--ink); font-size: 19px; font-variant-numeric: tabular-nums; }
+.group-visual-note { margin: 12px 0 4px; }
+.group-bubble-chart { display: block; width: 100%; height: auto; }
+.group-bubble { cursor: pointer; outline: none; }
+.group-bubble:focus-visible .group-selection { stroke: #173c3e; stroke-width: 3px; }
+.group-bubble-id { fill: #fff; font-size: 12px; font-weight: 800; pointer-events: none; }
+.group-bubble-size { fill: #fff; font-size: 10px; pointer-events: none; }
+.group-moral-legend { font-size: 11px; margin: 8px 0 14px; }
+.group-selected-detail { padding: 12px; border: 1px solid #cfdfd3; border-radius: 8px; background: #fff; }
+.group-selected-detail > strong { color: var(--teal); font-size: 13px; }
+.group-selected-detail dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 12px 0 0; }
+.group-selected-detail dt { color: var(--muted); font-size: 11px; }
+.group-selected-detail dd { margin: 4px 0 0; color: var(--ink); font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.group-record-table { margin-top: 14px; max-height: 220px; overflow: auto; }
+.group-record-button { border: 0; border-radius: 4px; padding: 3px 6px; color: var(--teal); background: transparent; cursor: pointer; font-weight: 700; }
+.group-record-button[aria-pressed="true"] { background: #dcebe4; }
+@media (max-width: 760px) {
+  .group-comparison-grid { grid-template-columns: 1fr; }
+  .group-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.wellbeing-trend-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.wellbeing-trend-header .tab { height: auto; min-height: 32px; padding: 6px 12px; }
+.wellbeing-scenario-legend { gap: 12px 24px; font-size: 13px; }
+.wellbeing-scenario-legend svg, .line-style-legend svg { width: 32px; height: 10px; flex-shrink: 0; }
+.line-style-legend { align-items: center; gap: 12px 26px; margin-top: 10px; padding: 14px 18px; border-radius: 7px; background: #f0f5f1; color: var(--ink); font-size: 16px; font-weight: 600; line-height: 1.5; }
+.line-style-legend svg { width: 44px; height: 14px; }
+.wellbeing-scenario-chart { height: auto; min-height: 230px; max-height: 420px; }
+
+.wellbeing-dynamics-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.wellbeing-dynamics-grid > .wellbeing-trend { min-width: 0; margin-top: 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
+@media (max-width: 760px) {
+  .wellbeing-dynamics-grid { grid-template-columns: 1fr; }
+}
+
 .economy-analysis-layout {
   display: grid;
-  grid-template-columns: minmax(420px, 1fr) minmax(280px, 360px);
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: 18px;
 }
@@ -1054,6 +1142,12 @@ h2 {
   color: var(--teal);
   font-weight: 800;
 }
+
+.wellbeing-analysis .analysis-table { font-size: 15px; }
+.wellbeing-analysis .analysis-table thead th { font-size: 14px; }
+.wellbeing-analysis .analysis-table th,
+.wellbeing-analysis .analysis-table td { padding: 12px 14px; }
+.wellbeing-scenario-name { margin-left: 12px; color: var(--muted); font-size: 14px; font-weight: 500; }
 
 .metric-bar-cell {
   display: flex;
@@ -1090,6 +1184,19 @@ h2 {
 .radar-panel-heading strong {
   color: var(--ink);
   font-size: 12px;
+}
+
+.trade-radar-note { margin: 12px 5px 4px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+
+.trade-profile-title { margin: 0 0 14px; font-size: 16px; }
+.trade-profile-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.trade-profile-grid .radar-panel { padding: 16px 20px; }
+.trade-profile-grid .radar-panel-heading { flex-wrap: wrap; }
+@media (max-width: 1100px) {
+  .trade-profile-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .trade-profile-grid { grid-template-columns: 1fr; }
 }
 
 .radar-panel-heading span {
@@ -1171,6 +1278,16 @@ h2 {
   align-items: center;
   gap: 12px;
 }
+
+.role-scenario-card { min-width: 0; border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+.role-scenario-card h3 { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 16px; font-size: 14px; }
+.role-scenario-card h3 > span { color: var(--teal); }
+.role-scenario-card .role-analysis-layout { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 16px; }
+.role-scenario-card .role-analysis-list { display: grid; gap: 8px; }
+.role-scenario-card .role-analysis-meta { flex-wrap: wrap; }
+.role-scenario-card .role-analysis-row { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding: 8px; }
+.role-scenario-card .role-analysis-row span { font-size: 11px; }
+.role-scenario-card .promotion-list { max-height: 280px; }
 
 .role-analysis-meta {
   display: flex;
