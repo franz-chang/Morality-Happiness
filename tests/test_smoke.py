@@ -13,10 +13,14 @@ class SmokeTest(unittest.TestCase):
         organized = run_batch(["S1"], params)["results"][0]
         self.assertTrue(organized["wellbeing_evaluations"])
         evaluation = organized["wellbeing_evaluations"][0]
-        self.assertEqual(evaluation["method"], "relative_comparison_prompt")
-        self.assertIn("observer_self", evaluation["learning_material"])
+        self.assertEqual(evaluation["method"], "shared_component_formula_mean_of_up_to_three")
+        self.assertEqual(
+            set(evaluation["observed"]["component_scores"]),
+            {"food_score", "production_score", "rank_score", "shell_score", "social_belonging_score"},
+        )
         self.assertIn("target_visible", evaluation["learning_material"])
-        self.assertIn("comparison", evaluation["learning_material"])
+        self.assertIn("weights", evaluation["learning_material"])
+        self.assertEqual(evaluation["learning_material"]["weights"]["food_score"], 0.35)
         for agent in organized["final_agents"]:
             self.assertGreaterEqual(agent["objective_wellbeing"], 0)
             self.assertLessEqual(agent["objective_wellbeing"], 100)
